@@ -143,7 +143,18 @@ struct H64Jit
     u32 tlbLinkCount;
     int freeLink;                   // first free link record (-1: none)
     u32 rtCpi;                      // cpu.cpi the runtime and the blocks were generated for
+    // Code cache use (h64_jit_compile when the cache is full): the share of
+    // the memory for hot code, from what the last fill used (0: 5/12), and
+    // the cycle of the last fill; a cache that fills again within
+    // H64_JIT_THRASH_CYCLES turns superblocks off (autoNoSuper).
+    u32 hotPermille;
+    u64 lastFullCycles;
+    int autoNoSuper;
 };
+
+// Two code cache fills closer than this (CPU cycles, about 10 emulated
+// seconds): the code a game runs does not fit, superblocks go off.
+#define H64_JIT_THRASH_CYCLES 937500000ull
 
 // Takes executable memory (and its icache flush) from the platform.
 int h64_jit_init(H64System *sys, void *execMem, u32 size, void (*flushIcache)(void *addr, u32 len));

@@ -2791,8 +2791,26 @@ H64JitBlock *h64_jit_compile(H64System *sys, u32 pc, u32 paddr)
     if (j->blockCount >= j->blockCap || j->memUsed + MAX_BLOCK_BYTES + 64 > j->coldBase ||
         j->coldUsed + MAX_COLD_BYTES + 64 > j->memSize)
     {
-        H64_INFO("[jit] code cache full (%u blocks, hot %u KB, cold %u KB): flushed", j->blockCount, j->memUsed >> 10,
-                 (j->coldUsed - j->coldBase) >> 10);
+        u32 hot = j->memUsed, cold = j->coldUsed - j->coldBase;
+        H64_INFO("[jit] code cache full (%u blocks, hot %u KB, cold %u KB): flushed", j->blockCount, hot >> 10, cold >> 10);
+        if (j->blockCount < j->blockCap && hot + cold)
+        {
+            // The next fill splits the memory as this one used it.
+            u32 pm = (u32)((u64)hot * 1000 / (hot + cold));
+            j->hotPermille = pm < 250 ? 250 : pm > 600 ? 600 : pm;
+        }
+        // Filled again soon: the code the game runs does not fit. Superblocks
+        // copy code after side exits (SSF2T 64's 68000 emulator: 7 times the
+        // instructions compiled, a fill every 2 s); without them the same
+        // code fits. Speed only: blocks give the same results either way.
+        if (!j->noSuper && j->lastFullCycles && sys->cpu.cycles - j->lastFullCycles < H64_JIT_THRASH_CYCLES)
+        {
+            j->noSuper = 1;
+            j->autoNoSuper = 1;
+            H64_INFO("[jit] the code cache filled twice in %.1f s: superblocks off",
+                     (double)(sys->cpu.cycles - j->lastFullCycles) / 93750000.0);
+        }
+        j->lastFullCycles = sys->cpu.cycles;
         h64_jit_reset(sys);
     }
 

@@ -39,8 +39,9 @@ void h64_jit_reset(H64System *sys)
     memset(sys->cpu.dtlbW, 0, sizeof(sys->cpu.dtlbW));
     j->memUsed = 0;
     // Slow paths take about 1.4 times the hot code (DK64: 48 hot and 69 cold
-    // bytes per MIPS instruction; with half each the cold half filled first).
-    j->coldBase = (j->memSize / 12 * 5) & ~63u;
+    // bytes per MIPS instruction; with half each the cold half filled first);
+    // after a fill, the split the code used (SSF2T 64: twice the hot code).
+    j->coldBase = j->hotPermille ? (u32)((u64)j->memSize * j->hotPermille / 1000) & ~63u : (j->memSize / 12 * 5) & ~63u;
     j->coldUsed = j->coldBase;
     h64_jit_emit_runtime(sys);   // sets memUsed past the shared code
     j->curInvalidated = 1;
@@ -56,7 +57,7 @@ int h64_jit_init(H64System *sys, void *execMem, u32 size, void (*flushIcache)(vo
     j->mem = (u8 *)execMem;
     j->memSize = size;
     j->flushIcache = flushIcache;
-    j->blockCap = 32768;
+    j->blockCap = 65536;
     j->blocks = (H64JitBlock *)calloc(j->blockCap, sizeof(H64JitBlock));
     j->linkCap = 65536;
     j->links = (H64JitLink *)calloc(j->linkCap, sizeof(H64JitLink));
