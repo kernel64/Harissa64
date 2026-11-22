@@ -36,6 +36,7 @@ pm_house|render=81E4E5DE cpu=D845A5D0 ram=992074EA
 re2_intro_user|render=BE6F57D1 cpu=D17E60A0 ram=B2755734
 re2_street|render=174509B2 cpu=A8019CCE ram=AE02289F
 re2_user1|render=B0DE2BBC cpu=CBFED216 ram=2A62075B
+rs_issue31|render=8D578725 cpu=9AA5EEC6 ram=FE1FCBD4
 rs_user|render=436F67A1 cpu=28018D86 ram=B12680D6
 smash_select|render=9660CC05 cpu=69AB4AFE ram=F2FC58F8
 tennis_match|render=008BD77A cpu=7899AC49 ram=91D5CFAC

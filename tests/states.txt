@@ -50,3 +50,4 @@ kirby_stage|Kirby 64 - The Crystal Shards (U).zip|kirby_user3.h64s|120|
 kirby_ability|Kirby 64 - The Crystal Shards (U).zip|kirby_user4.h64s|120|
 re2_user1|Resident Evil 2 (U) (V1.1).zip|re2_user1.h64s|120|
 ki_user1|Killer Instinct Gold (U) (V1.2).zip|ki_user1.h64s|120|
+rs_issue31|Star Wars - Rogue Squadron (U) (M3).zip|rs_issue31.h64s|120|

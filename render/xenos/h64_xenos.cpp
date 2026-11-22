@@ -3446,7 +3446,13 @@ static void xenos_triangle(void *user, const H64RenderVertex *a, const H64Render
         if (x->staleCount && (tile_reads_stale(x, tile) || tile_reads_stale(x, tile + 1)))
             resolve_loads(x);
         select_framebuffer(x);
-        setup_combined(x, (flags & H64_TRI_ZBUFFER) != 0, &x->batchTb0, &x->batchTb1, tile, (flags & TRI_ZOUT) != 0);
+        // The RDP tests and updates the depth as the other modes say, with
+        // or without the triangle's own depth: from the primitive's depth
+        // it needs none. Rogue Squadron draws its sky so (update only, no
+        // G_ZBUFFER), which clears the depth each frame; without it the
+        // X-wing was tested against the last frame's depth and lost pieces
+        // (GitHub issue #31).
+        setup_combined(x, (flags & H64_TRI_ZBUFFER) != 0 || st->usePrimDepth, &x->batchTb0, &x->batchTb1, tile, (flags & TRI_ZOUT) != 0);
         x->batchFlags = flags;
         x->batchTile = tile;
         x->stateDirty = 0;
