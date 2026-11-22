@@ -2551,7 +2551,7 @@ static void bg_1cyc_part(H64Gfx *g, u32 ptr, u32 fmt, u32 siz, u32 pal, u32 bpp,
     {
         // A piece of the frame's width: up to where the picture wraps, and
         // narrow enough for two lines (and the bilinear column) in TMEM.
-        s32 sa = (imageX + xa * scaleW / 128) % (imageW * 32), texW, ya, yh;
+        s32 sa = (imageX + xa * scaleW / 128) % (imageW * 32), texW, ya, yh, sx0;
         u32 lineBytes;
         xw = frameW - xa;
         if ((s32)((s64)xw * scaleW / 128) > imageW * 32 - sa)
@@ -2560,8 +2560,15 @@ static void bg_1cyc_part(H64Gfx *g, u32 ptr, u32 fmt, u32 siz, u32 pal, u32 bpp,
         if (xw <= 0) xw = 4;
         for (;;)
         {
+            sx0 = sa >> 5;
             texW = ((sa & 31) + xw * scaleW / 128) / 32 + 2;
-            if (texW > imageW - (sa >> 5)) texW = imageW - (sa >> 5);
+            if (texW > imageW - sx0) texW = imageW - sx0;
+            if (siz == 0)
+            {
+                // 4-bit pictures load as 8-bit texel pairs: whole bytes.
+                if (sx0 & 1) { sx0--; texW++; }
+                texW = (texW + 1) & ~1;
+            }
             lineBytes = ((u32)texW * bpp + 63) / 64 * 8;
             if (lineBytes * 2 <= tmemBytes || xw <= 4) break;
             xw = (xw / 2 + 3) & ~3;
@@ -2569,7 +2576,7 @@ static void bg_1cyc_part(H64Gfx *g, u32 ptr, u32 fmt, u32 siz, u32 pal, u32 bpp,
         if (lineBytes * 2 > tmemBytes) { g->abort = 1; return; }
         for (ya = 0; ya < frameH; ya = yh)
         {
-            s32 ta = imageY + ya * scaleH / 128, ty0 = ta >> 5, fit = (s32)(tmemBytes / lineBytes), tyMax, rows, sx0 = sa >> 5;
+            s32 ta = imageY + ya * scaleH / 128, ty0 = ta >> 5, fit = (s32)(tmemBytes / lineBytes), tyMax, rows;
             u32 line = lineBytes / 8, xh = (u32)(frameX + xa), yt = (u32)(frameY + ya), xl, yl;
             u64 w[2];
             // Screen rows whose texel rows (and the next, bilinear) are in this band.
@@ -2584,11 +2591,25 @@ static void bg_1cyc_part(H64Gfx *g, u32 ptr, u32 fmt, u32 siz, u32 pal, u32 bpp,
             if (rows < 1) break;
             xl = xh + (u32)xw;
             yl = yt + (u32)(yh - ya);
+            if (siz == 0)
+            {
+                // A 4-bit picture goes to TMEM as an 8-bit one half as wide
+                // (the RDP cannot load 4-bit texels a line at a time), and
+                // tile 0 reads it back as 4-bit.
+                out_rdp1(g, 0xFD000000u | (fmt << 21) | (1u << 19) | (u32)(strideW / 2 - 1), ptr);           // SETTIMG
+                out_rdp1(g, 0xF5000000u | (fmt << 21) | (1u << 19) | (line << 9), 0x07000000u);             // SETTILE 7
+                out_rdp1(g, 0xE6000000u, 0);                                                                 // LOADSYNC
+                out_rdp1(g, 0xF4000000u | ((u32)(sx0 / 2) << 14) | ((u32)ty0 << 2),
+                         0x07000000u | ((u32)((sx0 + texW) / 2 - 1) << 14) | ((u32)(ty0 + rows - 1) << 2));  // LOADTILE
+            }
+            else
+            {
             out_rdp1(g, 0xFD000000u | (fmt << 21) | (siz << 19) | (u32)(strideW - 1), ptr);                   // SETTIMG
             out_rdp1(g, 0xF5000000u | (fmt << 21) | (siz << 19) | (line << 9), 0x07000000u);                 // SETTILE 7
             out_rdp1(g, 0xE6000000u, 0);                                                                     // LOADSYNC
             out_rdp1(g, 0xF4000000u | ((u32)sx0 << 14) | ((u32)ty0 << 2),
                      0x07000000u | ((u32)(sx0 + texW - 1) << 14) | ((u32)(ty0 + rows - 1) << 2));            // LOADTILE
+            }
             out_rdp1(g, 0xE7000000u, 0);                                                                     // PIPESYNC
             out_rdp1(g, 0xF5000000u | (fmt << 21) | (siz << 19) | (line << 9),
                      ((pal & 15) << 20) | (2u << 18) | (2u << 8));                                           // SETTILE 0, clamped
@@ -2625,8 +2646,15 @@ static void bg_1cyc(H64Gfx *g, u32 addr)
         if (limW > 0 && frameW > limW) frameW = limW;
         if (limH > 0 && frameH > limH) frameH = limH;
     }
-    if (flip || (siz != 1 && siz != 2) || cycle > 1 || imageW <= 0 || imageH <= 0 || scaleW <= 0 || scaleH <= 0)
+    // 4-bit pictures (Kirby 64's file select, stage select and ability
+    // screens: their tasks ran on the LLE RSP) only for the S2DEX 1.x
+    // profile games so far.
+    int siz4 = siz == 0 && g->sys->options.gfxS2dex1 && !(imageW & 1);
+    if (flip || (siz != 1 && siz != 2 && !siz4) || cycle > 1 || imageW <= 0 || imageH <= 0 || scaleW <= 0 || scaleH <= 0)
     {
+        H64_DEBUG("[gfx] G_BG_1CYC left to the LLE RSP: image %dx%d at %d,%d (10.5), frame %d,%d %dx%d (10.2), fmt %u siz %u "
+                  "pal %u flip %u scale %04X %04X cycle %u", imageW, imageH, imageX, imageY, frameX, frameY, frameW, frameH,
+                  fmt, siz, pal, flip, scaleW, scaleH, cycle);
         g->abort = 1;   // not handled here: the LLE RSP draws it
         return;
     }
@@ -4252,6 +4280,9 @@ static int gfx_loop(H64System *sys, H64Gfx *g, int *fullSync)
         else if (g->uc->type == UC_F5ROGUE) run_f5rogue(g, w0, w1);
         else if (g->uc->type == UC_F5INDI) run_f5indi(g, w0, w1);
         else run_f3d(g, w0, w1);
+        if (g->abort)
+            H64_DEBUG("[gfx] task left to the LLE RSP at command %08X %08X (address %06X, microcode type %d, frame %u)",
+                      w0, w1, a, g->uc->type, sys->vi.frames);
         if (g->dlCount > 0 && --g->dlCount == 0)
         {
             // G_DMA_DL: its commands are done (GLideN64 RSP_CheckDLCounter).

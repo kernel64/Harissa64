@@ -390,6 +390,15 @@ void h64_sp_write(H64System *sys, u32 reg, u32 v)
             }
             else
             {
+                {
+                    // Tasks left to the LLE RSP (h64test --verbose): what to implement in the HLE.
+                    const u8 *t = sys->spMem + 0xFC0;
+                    u32 lle = sys->rsp.tasks - sys->rsp.hleTasks;
+                    if (lle <= 16 || (lle & 1023) == 0)
+                        H64_DEBUG("[rsp] LLE task #%u (frame %u): OSTask type %u, ucode %08X, data %08X size %u, data_ptr %08X",
+                                  lle, sys->vi.frames, h64_load_be32(t), h64_load_be32(t + 0x10), h64_load_be32(t + 0x18),
+                                  h64_load_be32(t + 0x1C), h64_load_be32(t + 0x30));
+                }
                 if (sys->options.gfxCostLog &&
                     h64_hle_gfx_measure(sys, &rsp->gfxVerts, &rsp->gfxTris, &rsp->gfxCommands))
                 {

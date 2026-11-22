@@ -18,6 +18,10 @@ ge_2p|render=C68285E4 cpu=58F223EF ram=5877ADC4
 golf_hole1|render=E2D56209 cpu=17003A33 ram=E0636692
 iss64_user1|render=C226BF7D cpu=54B15631 ram=8D800591
 iss64_user2|render=C95F8658 cpu=DE13674D ram=A40EA07A
+ki_user1|render=3198726F cpu=7EEF85A3 ram=34BD60A9
+kirby_ability|render=60E62F68 cpu=73AFF9E9 ram=D5E8AFC6
+kirby_file|render=518EEF09 cpu=7C6C1792 ram=24980A38
+kirby_stage|render=D38A841F cpu=D20002F4 ram=976C330E
 lego_race|render=2F8C7847 cpu=C422CF5C ram=82D950A7
 lego_user1|render=7CCAB9E9 cpu=2A35A32D ram=43B8DC48
 lod_user1|render=FAA8DFE3 cpu=D955CB12 ram=A8EF67F4
@@ -31,6 +35,7 @@ oot_kokiri|render=D43809B3 cpu=580A776E ram=3E046E59
 pm_house|render=81E4E5DE cpu=D845A5D0 ram=992074EA
 re2_intro_user|render=BE6F57D1 cpu=D17E60A0 ram=B2755734
 re2_street|render=174509B2 cpu=A8019CCE ram=AE02289F
+re2_user1|render=B0DE2BBC cpu=CBFED216 ram=2A62075B
 rs_user|render=436F67A1 cpu=28018D86 ram=B12680D6
 smash_select|render=9660CC05 cpu=69AB4AFE ram=F2FC58F8
 tennis_match|render=008BD77A cpu=7899AC49 ram=91D5CFAC
