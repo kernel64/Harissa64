@@ -134,6 +134,7 @@ int h64_bus_write32(H64System *sys, u32 paddr, u32 value, u32 mask)
         u8 *p = sys->spMem + (paddr & 0x1FFFu);
         u32 old = h64_load_be32(p);
         h64_store_be32(p, (old & ~mask) | (value & mask));
+        if (paddr & 0x1000u) sys->rsp.imemDirty = 1;   // the RSP recompiler's code
         return 0;
     }
     if (paddr < 0x04900000u) { h64_mmio_write(sys, paddr, value, mask); return 0; }

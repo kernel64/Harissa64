@@ -28,6 +28,7 @@
 #include "../../core/system/h64_profile.h"
 #include "../../core/dynarec/h64_lockstep.h"
 #include "../../core/dynarec/h64_jit_internal.h"
+#include "../../core/rsp/h64_rsp_jit.h"
 #include "../../core/vi/h64_vi.h"
 #include "../../core/rdp/h64_rdp.h"
 #include "../../core/rdp/h64_rdp_state.h"
@@ -151,6 +152,19 @@ static int enable_jit(H64System *sys)
     if (!mem || h64_jit_init(sys, mem, size, flush_icache))
     {
         fprintf(stderr, "the recompiler needs a PowerPC host (ppc64 big-endian Linux or the Xbox 360)\n");
+        return -1;
+    }
+    return 0;
+}
+
+// The RSP recompiler (--rsp-jit): 2 MB of code memory, as on the Xbox.
+static int enable_rsp_jit(H64System *sys)
+{
+    const u32 size = 2u << 20;
+    void *mem = exec_alloc(size);
+    if (!mem || h64_rsp_jit_init(sys, mem, size, flush_icache))
+    {
+        fprintf(stderr, "the RSP recompiler needs a PowerPC host (ppc64 big-endian Linux or the Xbox 360)\n");
         return -1;
     }
     return 0;
@@ -597,7 +611,7 @@ static int run_rom(const char *path, int argc, char **argv, int first)
     int useJit = 0, lockstep = 0, noRdp = 0, hleAudio = 0, hleGfx = 0, nullRenderer = 0;
     u32 asyncCycles = 0;
     u32 traceFrames = 0, traceStep = 0;
-    int jitOps = 0, noJitFpu = 0, cpi = 1, cpiGiven = 0, noLink = 0, noRegCache = 0, noFpCache = 0, fastFpu = 0, fullExits = 0, noSuper = 0, noRspLoopSkip = 0, noStatusFast = 0;
+    int jitOps = 0, noJitFpu = 0, cpi = 1, cpiGiven = 0, noLink = 0, noRegCache = 0, noFpCache = 0, fastFpu = 0, fullExits = 0, noSuper = 0, noRspLoopSkip = 0, rspJit = 0, rspJitCheck = 0, noStatusFast = 0;
     H64System *ref = 0;
     int i, frames = 600, dillon = 0, info = 0, state = 0, result = 0;
     double seconds = 0;
@@ -733,6 +747,8 @@ static int run_rom(const char *path, int argc, char **argv, int first)
         else if (!strcmp(argv[i], "--no-status-fast")) noStatusFast = 1;
         else if (!strcmp(argv[i], "--no-superblocks")) noSuper = 1;
         else if (!strcmp(argv[i], "--no-rsp-loop-skip")) noRspLoopSkip = 1;
+        else if (!strcmp(argv[i], "--rsp-jit")) rspJit = 1;
+        else if (!strcmp(argv[i], "--rsp-jit-check")) { rspJit = 1; rspJitCheck = 1; }
         else if (!strcmp(argv[i], "--cpi") && i + 1 < argc) { cpi = atoi(argv[++i]); cpiGiven = 1; }
         else if (!strcmp(argv[i], "--trace-frames") && i + 1 < argc) traceFrames = (u32)atoi(argv[++i]);
         else if (!strcmp(argv[i], "--trace-step") && i + 1 < argc) traceStep = (u32)atoi(argv[++i]);
@@ -802,6 +818,8 @@ static int run_rom(const char *path, int argc, char **argv, int first)
         h64_save_load(sys->save, saveDirSep);
     }
     if (useJit && enable_jit(sys)) return 2;
+    if (rspJit && enable_rsp_jit(sys)) return 2;
+    if (rspJitCheck) h64_rsp_jit_set_check(sys, 1);
     if (jitOps && sys->jit) sys->jit->opHist = (u32 *)calloc(232 + 8192, sizeof(u32));
     if (noJitFpu && sys->jit) sys->jit->noFpu = 1;
     if (noLink && sys->jit) sys->jit->noLink = 1;
@@ -1070,6 +1088,19 @@ static int run_rom(const char *path, int argc, char **argv, int first)
            sys->vi.frames, (double)sys->cpu.cycles / 93750000.0, (unsigned long long)sys->cpu.instructions,
            sys->rsp.tasks, sys->rsp.hleTasks, (unsigned long long)sys->rsp.instructions, (unsigned long long)sys->dpCommands);
     if (sys->rsp.loopSkipped) printf("[run] RSP wait loops: %llu instructions skipped\n", (unsigned long long)sys->rsp.loopSkipped);
+    if (h64_rsp_jit_stats(sys))
+    {
+        const H64RspJitStats *rs = h64_rsp_jit_stats(sys);
+        printf("[run] RSP recompiler: %llu entries, %llu blocks compiled, %llu links, %llu groups interpreted, %llu pools, %llu flushes, %llu loop instructions skipped\n",
+               (unsigned long long)rs->entries, (unsigned long long)rs->compiles, (unsigned long long)rs->links,
+               (unsigned long long)rs->interpGroups, (unsigned long long)rs->pools, (unsigned long long)rs->flushes,
+               (unsigned long long)rs->loopSkipped);
+        printf("[run] RSP recompiler: helpers vector %llu cop0 %llu unaligned %llu other %llu; interpreted: budget %llu inside %llu none %llu other %llu; exits jr %llu static %llu budget %llu\n",
+               (unsigned long long)rs->helpers[0], (unsigned long long)rs->helpers[1], (unsigned long long)rs->helpers[2],
+               (unsigned long long)rs->helpers[3], (unsigned long long)rs->interpWhy[0], (unsigned long long)rs->interpWhy[1],
+               (unsigned long long)rs->interpWhy[2], (unsigned long long)rs->interpWhy[3], (unsigned long long)rs->exitsJr,
+               (unsigned long long)rs->exitsStatic, (unsigned long long)rs->exitsBudget);
+    }
     if (sys->dpcRuns) printf("[run] DPC runs %llu (%llu at once)\n", (unsigned long long)sys->dpcRuns, (unsigned long long)sys->dpcSyncRuns);
     {
         u32 ch, rh;

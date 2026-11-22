@@ -259,6 +259,7 @@ static void visit_rsp(StateIO *io, H64Rsp *r)
     io_u32(io, &r->hleStatus);
     io_int(io, &r->hleDpInterrupt);
     io_u32(io, &r->hleTasks);
+    if (io->mode == IO_LOAD) r->imemDirty = 1;
 }
 
 static void visit_rdp_state(StateIO *io, H64RdpState *s)

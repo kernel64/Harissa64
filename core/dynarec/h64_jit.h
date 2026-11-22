@@ -78,7 +78,9 @@ struct H64Jit
     int curInvalidated;
     u16 *codeMap;                   // live blocks over each RDRAM chunk (1 << H64_JIT_CHUNK_SHIFT bytes; stores there take the slow path)
     // Indirect jump targets (jr/jalr, read by rtIndirect): KSEG0/1 pc -> native
-    // block body, by pc bits 2..11; filled by the dispatcher, dropped with their block.
+    // block body, by pc bits 2..15 (H64_JIT_IND_BITS; bits 2..11 made SSF2T
+    // 64's 68000 opcode handlers evict each other); filled by the dispatcher,
+    // dropped with their block.
     u32 *indPc;
     u32 **indBody;
     s8 *indEnt;                     // the TLB entry mapping each indirect target (-1: KSEG0/1)
@@ -155,6 +157,9 @@ struct H64Jit
 // Two code cache fills closer than this (CPU cycles, about 10 emulated
 // seconds): the code a game runs does not fit, superblocks go off.
 #define H64_JIT_THRASH_CYCLES 937500000ull
+
+#define H64_JIT_IND_BITS 14
+#define H64_JIT_IND_SIZE (1u << H64_JIT_IND_BITS)
 
 // Takes executable memory (and its icache flush) from the platform.
 int h64_jit_init(H64System *sys, void *execMem, u32 size, void (*flushIcache)(void *addr, u32 len));

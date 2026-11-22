@@ -7,6 +7,7 @@
 #include "../common/h64_mem.h"
 #include "../common/h64_log.h"
 #include "../hle/h64_hle.h"
+#include "../rsp/h64_rsp_jit.h"
 
 int h64_system_init(H64System *sys, const u8 *romFile, u32 romSize, const H64Options *opt)
 {
@@ -47,6 +48,7 @@ void h64_system_free(H64System *sys)
     h64_rom_free(&sys->rom);
     h64_rdp_free(sys);
     h64_jit_free(sys);
+    h64_rsp_jit_free(sys);
     if (sys->hle) h64_hle_free(sys->hle);
     sys->hle = 0;
     h64_big_free(sys->rdram);

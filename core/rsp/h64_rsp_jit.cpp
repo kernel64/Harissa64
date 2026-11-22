@@ -1,0 +1,1108 @@
+// Harissa64 V2 - RSP recompiler (see h64_rsp_jit.h).
+//
+// Generated code (64-bit PowerPC, Xbox 360 and ppc64 big-endian Linux):
+//   r31 = sys, r30 = &sys->rsp, r29 = DMEM, r28 = cycleFrac (CPU cycles x2
+//   not yet spent), r27/r26/r25/r24 = clocks, instructions, stalls and dual
+//   issues to add to H64Rsp when leaving, r23 = 0, r22 = a jr target,
+//   r14..r21 = RSP scalar registers cached within a block, cr2 = a branch
+//   condition. The shared entry saves the non-volatile registers and jumps
+//   to a block; every exit leaves through rtExit with r3 = an exit record.
+//
+// Block: from its pc, issue group after issue group (as h64_rsp_issue
+// forms them, from the pipeline state of the block's key), up to a branch
+// and its delay slot, or an instruction left to the interpreter, or
+// MAX_GROUPS. Entry: cycleFrac must cover all the groups but the last, as
+// the interpreter starts a group whenever cycleFrac >= 3; else the block
+// leaves at once (NOBUDGET) and the interpreter runs the rest of the
+// catch-up. Exits with a fixed target are patched into direct branches to
+// the next block (same pool, key = the pipeline state at that exit).
+//
+// IMEM: blocks live in a pool per IMEM content (hash + copy, as ares's RSP
+// recompiler keys its pools by IMEM), so libdragon's overlays coming back
+// find their code compiled. IMEM only changes between catch-ups (SP DMA
+// events, CPU writes, halt): H64Rsp.imemDirty asks for the pool to be looked
+// up again.
+#include "h64_rsp_jit.h"
+#include "h64_rsp.h"
+
+#include <stddef.h>
+#include <stdlib.h>
+#include <string.h>
+
+#include "../common/h64_endian.h"
+#include "../common/h64_log.h"
+#include "../dynarec/h64_jit.h"
+#include "../dynarec/h64_ppc_emit.h"
+#include "../system/h64_system.h"
+
+#define MAX_GROUPS 40
+#define BLOCK_WORDS 4096
+#define MAX_POOLS 128
+#define MAX_BLOCKS 16384
+#define N_SLOTS 8          // r14..r21
+#define FRAME 288          // 0..111 ELFv1 area, 112 CR, 120..263 r14..r31, 264 LR
+#define FRAME_CR 112
+#define FRAME_GPR(r) (120 + 8 * ((s32)(r) - 14))
+#define FRAME_LR 264
+
+enum { JR_SYS = 31, JR_RSP = 30, JR_DMEM = 29, JR_FRAC = 28, JR_CLK = 27, JR_INS = 26, JR_STL = 25, JR_DUAL = 24,
+       JR_ZERO = 23, JR_TARGET = 22 };
+
+#define OFF(f) ((s32)offsetof(H64Rsp, f))
+#define OFF_R(m) ((s32)(offsetof(H64Rsp, r) + 4 * (m)))
+
+struct RspKey
+{
+    H64RspStage stage[3];
+    int singleIssue;
+};
+
+enum { EX_STATIC = 0, EX_JR = 1, EX_NOBUDGET = 2, EX_BUDGET = 3 };
+#define MAX_MID 65536   // EX_BUDGET records (one per group of every block)
+
+struct RspBlock;
+
+struct RspExit
+{
+    int kind;
+    u32 target;         // EX_STATIC: the next pc
+    RspKey key;         // pipeline state after the exit (EX_JR: without the target's bit 2)
+    u32 *patch;         // EX_STATIC: the branch word to point at the next block
+    RspBlock *block;
+    int selfLoop;       // a pure loop back to its own start in the same state: not linked (wait loops)
+    u32 clocks, insns, stalls, dual;
+};
+
+struct RspBlock
+{
+    u32 pc;
+    RspKey key;
+    u32 *body;
+    u32 need;           // cycleFrac needed to run it all
+    RspBlock *next;     // other variants at the same pc
+    RspExit exits[2];
+    RspExit entry;      // NOBUDGET
+};
+
+struct RspPool
+{
+    u32 hash;
+    u8 imem[0x1000];
+    RspBlock *head[1024];
+    u32 inside[32];     // pcs inside a compiled block (not its start)
+    u32 nocomp[32];     // pcs where no block can start
+};
+
+struct H64RspJit
+{
+    u8 *mem;
+    u32 memSize, memUsed, runtimeEnd;
+    void (*flushIcache)(void *addr, u32 len);
+    void *enterFn;
+    u32 *rtExit;
+    RspPool *pools[MAX_POOLS];
+    u32 nPools;
+    RspPool *cur;
+    RspBlock *blocks;
+    u32 nBlocks;
+    RspExit *mid;           // EX_BUDGET records
+    u32 nMid;
+    H64RspJitStats stats;
+    RspBlock *loopBlock;    // the last pure self loop left in this catch-up, and the registers then
+    u32 loopR[32];
+    int check;
+};
+
+typedef uintptr_t (*EnterFn)(H64System *, u32 *);
+
+static int bit_get(const u32 *m, u32 pc) { return (int)((m[(pc >> 2) >> 5] >> ((pc >> 2) & 31)) & 1); }
+static void bit_set(u32 *m, u32 pc) { m[(pc >> 2) >> 5] |= 1u << ((pc >> 2) & 31); }
+
+static u64 fn_addr(void (*f)(H64System *, u32, u32)) { return (u64)(uintptr_t)f; }
+
+// Generated code's interpreter calls (counted by kind).
+static void helper_exec(H64System *sys, u32 op, u32 pc)
+{
+    u32 o = op >> 26;
+    H64RspJitStats *s = (H64RspJitStats *)h64_rsp_jit_stats(sys);
+    s->helpers[o == 0x12 || o == 0x32 || o == 0x3A ? 0 : o == 0x10 ? 1 : o >= 0x20 ? 2 : 3]++;
+    h64_rsp_exec_op(sys, op, pc);
+}
+
+// ---- Code generation ----
+struct Gen
+{
+    H64PpcCode c;
+    H64System *sys;
+    int owner[N_SLOTS];     // RSP register in each slot (-1: free)
+    int dirty[N_SLOTS];
+    int slotOf[32];         // slot of each RSP register (-1: memory)
+    u32 locked;             // slots used by the instruction being generated
+    u32 victim;
+};
+
+static u32 slot_reg(int s) { return 14u + (u32)s; }
+
+static void put_ptr(Gen *g, u32 rt, const void *p)
+{
+#if defined(H64_JIT_ABI_ELFV1)
+    ppc_li64(&g->c, rt, (u64)(uintptr_t)p);
+#else
+    ppc_li32u(&g->c, rt, (u32)(uintptr_t)p);
+#endif
+}
+
+static void branch_to(H64PpcCode *c, const u32 *target)
+{
+    s32 off = (s32)((const u8 *)target - (const u8 *)(c->buf + c->pos));
+    ppc_put(c, 0x48000000u | ((u32)off & 0x03FFFFFCu));
+}
+
+static void rc_init(Gen *g)
+{
+    int i;
+    for (i = 0; i < N_SLOTS; i++) { g->owner[i] = -1; g->dirty[i] = 0; }
+    for (i = 0; i < 32; i++) g->slotOf[i] = -1;
+    g->locked = 0;
+    g->victim = 0;
+}
+
+// Stores the dirty slots; `keep`: the generator's view stays as it was (a
+// path that joins back).
+static void rc_store(Gen *g, int keep)
+{
+    int i;
+    for (i = 0; i < N_SLOTS; i++)
+        if (g->owner[i] >= 0 && g->dirty[i])
+        {
+            ppc_stw(&g->c, slot_reg(i), OFF_R(g->owner[i]), JR_RSP);
+            if (!keep) g->dirty[i] = 0;
+        }
+}
+
+static void rc_forget(Gen *g, u32 m)
+{
+    if (m && g->slotOf[m] >= 0)
+    {
+        g->owner[g->slotOf[m]] = -1;
+        g->dirty[g->slotOf[m]] = 0;
+        g->slotOf[m] = -1;
+    }
+}
+
+static int rc_alloc(Gen *g)
+{
+    int i, s;
+    for (i = 0; i < N_SLOTS; i++)
+        if (g->owner[i] < 0 && !(g->locked & (1u << i))) return i;
+    for (i = 0; i < N_SLOTS; i++)
+    {
+        s = (int)((g->victim + (u32)i) % N_SLOTS);
+        if (!(g->locked & (1u << s))) break;
+    }
+    g->victim = (u32)(s + 1) % N_SLOTS;
+    if (g->dirty[s]) ppc_stw(&g->c, slot_reg(s), OFF_R(g->owner[s]), JR_RSP);
+    g->slotOf[g->owner[s]] = -1;
+    g->owner[s] = -1;
+    g->dirty[s] = 0;
+    return s;
+}
+
+// A host register holding RSP register m (never r0).
+static u32 rget(Gen *g, u32 m)
+{
+    int s;
+    if (m == 0) return JR_ZERO;
+    s = g->slotOf[m];
+    if (s < 0)
+    {
+        s = rc_alloc(g);
+        ppc_lwz(&g->c, slot_reg(s), OFF_R(m), JR_RSP);
+        g->owner[s] = (int)m;
+        g->slotOf[m] = s;
+        g->dirty[s] = 0;
+    }
+    g->locked |= 1u << s;
+    return slot_reg(s);
+}
+
+// The host register to write RSP register m into (r0 for $zero: discarded).
+static u32 rdst(Gen *g, u32 m)
+{
+    int s;
+    if (m == 0) return 0;
+    s = g->slotOf[m];
+    if (s < 0)
+    {
+        s = rc_alloc(g);
+        g->owner[s] = (int)m;
+        g->slotOf[m] = s;
+    }
+    g->dirty[s] = 1;
+    g->locked |= 1u << s;
+    return slot_reg(s);
+}
+
+static void emit_call(Gen *g, u64 fn)
+{
+#if defined(H64_JIT_ABI_ELFV1)
+    ppc_li64(&g->c, 12, fn);
+    ppc_ld(&g->c, 0, 0, 12);
+    ppc_ld(&g->c, 2, 8, 12);
+    ppc_mtctr(&g->c, 0);
+#else
+    ppc_li32u(&g->c, 12, (u32)fn);
+    ppc_mtctr(&g->c, 12);
+#endif
+    ppc_bctrl(&g->c);
+}
+
+// The interpreter runs `op` (registers in memory first); the registers it
+// writes are read again from H64Rsp afterwards.
+static void call_exec(Gen *g, u32 op, u32 pc, u32 rdefs, int keep)
+{
+    u32 m;
+    rc_store(g, keep);
+    ppc_mr(&g->c, 3, JR_SYS);
+    ppc_li32u(&g->c, 4, op);
+    ppc_li(&g->c, 5, (s32)pc);
+    emit_call(g, fn_addr(helper_exec));
+    if (!keep)
+        for (m = 1; m < 32; m++)
+            if (rdefs & (1u << m)) rc_forget(g, m);
+}
+
+// The interpreter runs `op`, which reads only the scalar registers in
+// `uses` and writes only those in `defs` (the decoder's masks): just those
+// are stored first and read again afterwards.
+static void call_exec_masked(Gen *g, u32 op, u32 pc, u32 uses, u32 defs)
+{
+    int i;
+    for (i = 0; i < N_SLOTS; i++)
+        if (g->owner[i] > 0 && g->dirty[i] && (uses & (1u << g->owner[i])))
+        {
+            ppc_stw(&g->c, slot_reg(i), OFF_R(g->owner[i]), JR_RSP);
+            g->dirty[i] = 0;
+        }
+    ppc_mr(&g->c, 3, JR_SYS);
+    ppc_li32u(&g->c, 4, op);
+    ppc_li(&g->c, 5, (s32)pc);
+    emit_call(g, fn_addr(helper_exec));
+    for (i = 1; i < 32; i++)
+        if (defs & (1u << i)) rc_forget(g, (u32)i);
+}
+
+#define RS(op) (((op) >> 21) & 31)
+#define RT(op) (((op) >> 16) & 31)
+#define RD(op) (((op) >> 11) & 31)
+#define SA(op) (((op) >> 6) & 31)
+#define SIMM(op) ((s32)(s16)(op))
+
+// Whether the recompiler takes this instruction (else the interpreter runs its group).
+static int compilable(u32 op)
+{
+    u32 o = op >> 26;
+    if (o == 0x00) return (op & 0x3F) != 0x0D;     // not BREAK
+    if (o == 0x10) return RS(op) != 0x04;          // not MTC0
+    return 1;
+}
+
+static int is_branch(u32 op)
+{
+    H64RspOp o;
+    h64_rsp_decode_op(op, &o);
+    return (o.flags & H64_RSPOP_BRANCH) != 0;
+}
+
+// slt-style result: rd = cr0.lt (set by the caller's compare)
+static void set_lt(Gen *g, u32 rd)
+{
+    u32 skip;
+    ppc_li(&g->c, rd, 1);
+    skip = ppc_bc_fwd(&g->c, 12, 0, PPC_LT);
+    ppc_li(&g->c, rd, 0);
+    ppc_patch_here(&g->c, skip);
+}
+
+// DMEM load/store with the aligned case inline, anything else through the interpreter.
+static void emit_mem(Gen *g, u32 op, u32 pc)
+{
+    u32 o = op >> 26, base = rget(g, RS(op)), align = 0, slow = 0, done, rd = 0, rt = 0;
+    int load = o < 0x28;
+    ppc_addi(&g->c, 3, base, SIMM(op));
+    ppc_rlwinm(&g->c, 3, 3, 0, 20, 31);
+    if (o == 0x21 || o == 0x25 || o == 0x29) align = 1;
+    if (o == 0x23 || o == 0x27 || o == 0x2B) align = 3;
+    if (load) rd = rdst(g, RT(op));
+    else rt = rget(g, RT(op));
+    if (align)
+    {
+        ppc_andi_(&g->c, 0, 3, align);
+        slow = ppc_bc_fwd(&g->c, 4, 0, PPC_EQ);
+    }
+    switch (o)
+    {
+    case 0x20: ppc_lbzx(&g->c, rd, JR_DMEM, 3); ppc_extsb(&g->c, rd, rd); break;
+    case 0x24: ppc_lbzx(&g->c, rd, JR_DMEM, 3); break;
+    case 0x21: ppc_lhax(&g->c, rd, JR_DMEM, 3); break;
+    case 0x25: ppc_lhzx(&g->c, rd, JR_DMEM, 3); break;
+    case 0x23: case 0x27: ppc_lwzx(&g->c, rd, JR_DMEM, 3); break;
+    case 0x28: ppc_stbx(&g->c, rt, JR_DMEM, 3); break;
+    case 0x29: ppc_sthx(&g->c, rt, JR_DMEM, 3); break;
+    default: ppc_stwx(&g->c, rt, JR_DMEM, 3); break;
+    }
+    if (!align) return;
+    done = ppc_b_fwd(&g->c);
+    ppc_patch_here(&g->c, slow);
+    call_exec(g, op, pc, 0, 1);
+    if (load && rd) ppc_lwz(&g->c, rd, OFF_R(RT(op)), JR_RSP);
+    ppc_patch_here(&g->c, done);
+}
+
+// One non-branch instruction.
+static void emit_op(Gen *g, u32 op, u32 pc)
+{
+    u32 o = op >> 26, f = op & 0x3F;
+    H64PpcCode *c = &g->c;
+    g->locked = 0;
+    switch (o)
+    {
+    case 0x00:
+    {
+        u32 a, b, d;
+        switch (f)
+        {
+        case 0x00: a = rget(g, RT(op)); d = rdst(g, RD(op)); ppc_rlwinm(c, d, a, SA(op), 0, 31 - SA(op)); return;
+        case 0x02: a = rget(g, RT(op)); d = rdst(g, RD(op)); ppc_rlwinm(c, d, a, (32 - SA(op)) & 31, SA(op), 31); return;
+        case 0x03: a = rget(g, RT(op)); d = rdst(g, RD(op)); ppc_srawi(c, d, a, SA(op)); return;
+        case 0x04: case 0x06: case 0x07:
+            a = rget(g, RT(op)); b = rget(g, RS(op));
+            ppc_rlwinm(c, 0, b, 0, 27, 31);
+            d = rdst(g, RD(op));
+            if (f == 0x04) ppc_slw(c, d, a, 0);
+            else if (f == 0x06) ppc_srw(c, d, a, 0);
+            else ppc_sraw(c, d, a, 0);
+            return;
+        case 0x20: case 0x21: case 0x22: case 0x23: case 0x24: case 0x25: case 0x26: case 0x27: case 0x2A: case 0x2B:
+            a = rget(g, RS(op)); b = rget(g, RT(op));
+            if (f == 0x2A || f == 0x2B)
+            {
+                if (f == 0x2A) ppc_cmpw(c, 0, a, b);
+                else ppc_cmplw(c, 0, a, b);
+                set_lt(g, rdst(g, RD(op)));
+                return;
+            }
+            d = rdst(g, RD(op));
+            if (f <= 0x21) ppc_add(c, d, a, b);
+            else if (f <= 0x23) ppc_subf(c, d, b, a);
+            else if (f == 0x24) ppc_and(c, d, a, b);
+            else if (f == 0x25) ppc_or(c, d, a, b);
+            else if (f == 0x26) ppc_xor(c, d, a, b);
+            else ppc_nor(c, d, a, b);
+            return;
+        default:   // other encodings: SRLV rd, rs, rs (ares)
+            a = rget(g, RS(op));
+            ppc_rlwinm(c, 0, a, 0, 27, 31);
+            d = rdst(g, RD(op));
+            ppc_srw(c, d, a, 0);
+            return;
+        }
+    }
+    case 0x01: return;   // REGIMM other than the branches: nothing
+    case 0x08: case 0x09: { u32 a = rget(g, RS(op)); ppc_addi(c, rdst(g, RT(op)), a, SIMM(op)); return; }
+    case 0x0A: { u32 a = rget(g, RS(op)); ppc_cmpwi(c, 0, a, SIMM(op)); set_lt(g, rdst(g, RT(op))); return; }
+    case 0x0B: { u32 a = rget(g, RS(op)); ppc_li(c, 0, SIMM(op)); ppc_cmplw(c, 0, a, 0); set_lt(g, rdst(g, RT(op))); return; }
+    case 0x0C: { u32 a = rget(g, RS(op)); ppc_andi_(c, rdst(g, RT(op)), a, op & 0xFFFF); return; }
+    case 0x0D: { u32 a = rget(g, RS(op)); ppc_ori(c, rdst(g, RT(op)), a, op & 0xFFFF); return; }
+    case 0x0E: { u32 a = rget(g, RS(op)); ppc_xori(c, rdst(g, RT(op)), a, op & 0xFFFF); return; }
+    case 0x0F: ppc_lis(c, rdst(g, RT(op)), SIMM(op)); return;
+    case 0x10:
+        if (RS(op) == 0x00) call_exec_masked(g, op, pc, 0, 1u << RT(op));   // MFC0
+        return;
+    case 0x12: case 0x32: case 0x3A:
+    {
+        // Vector unit: LWC2/SWC2 read their base, MTC2/CTC2 their source,
+        // MFC2/CFC2 write a scalar register, the rest touch none.
+        H64RspOp d;
+        h64_rsp_decode_op(op, &d);
+        call_exec_masked(g, op, pc, d.rUse, d.rDef);
+        return;
+    }
+    case 0x20: case 0x21: case 0x23: case 0x24: case 0x25: case 0x27: case 0x28: case 0x29: case 0x2B:
+        emit_mem(g, op, pc);
+        return;
+    default:
+        return;   // invalid encodings do nothing
+    }
+}
+
+// A branch: its condition into cr2 (or its target into JR_TARGET), its link
+// register. Returns the condition: BO for "taken" on cr2 (12 = bit set, 4 =
+// clear) with *bit, or 0 when always taken.
+static u32 emit_branch_head(Gen *g, u32 op, u32 pc, u32 *bit, int *dynamic, u32 *target)
+{
+    u32 o = op >> 26, a, b, bo = 0;
+    H64PpcCode *c = &g->c;
+    g->locked = 0;
+    *dynamic = 0;
+    *target = (pc + 4 + ((u32)SIMM(op) << 2)) & 0xFFF;
+    switch (o)
+    {
+    case 0x00:   // JR, JALR
+        a = rget(g, RS(op));
+        ppc_rlwinm(c, JR_TARGET, a, 0, 20, 31);
+        *dynamic = 1;
+        *target = 0;   // known when it runs (the dispatcher adds its bit 2's single issue)
+        if ((op & 0x3F) == 0x09) ppc_li(c, rdst(g, RD(op)), (s32)((pc + 8) & 0xFFF));
+        return 0;
+    case 0x01:
+        a = rget(g, RS(op));
+        ppc_cmpwi(c, 2, a, 0);
+        *bit = PPC_LT;
+        bo = (RT(op) & 1) ? 4 : 12;   // BGEZ(AL): lt clear; BLTZ(AL): lt set
+        if (RT(op) & 0x10) ppc_li(c, rdst(g, 31), (s32)((pc + 8) & 0xFFF));
+        return bo;
+    case 0x02: case 0x03:
+        *target = (op & 0x3FFFFFF) << 2 & 0xFFF;
+        if (o == 0x03) ppc_li(c, rdst(g, 31), (s32)((pc + 8) & 0xFFF));
+        return 0;
+    case 0x04: case 0x05:
+        a = rget(g, RS(op)); b = rget(g, RT(op));
+        ppc_cmpw(c, 2, a, b);
+        *bit = PPC_EQ;
+        return o == 0x04 ? 12 : 4;
+    default:   // 0x06 BLEZ, 0x07 BGTZ
+        a = rget(g, RS(op));
+        ppc_cmpwi(c, 2, a, 0);
+        *bit = PPC_GT;
+        return o == 0x06 ? 4 : 12;
+    }
+}
+
+static void add_counts(Gen *g, u32 clocks, u32 insns, u32 stalls, u32 dual)
+{
+    if (clocks) { ppc_addi(&g->c, JR_FRAC, JR_FRAC, -(s32)(3 * clocks)); ppc_addi(&g->c, JR_CLK, JR_CLK, (s32)clocks); }
+    if (insns) ppc_addi(&g->c, JR_INS, JR_INS, (s32)insns);
+    if (stalls) ppc_addi(&g->c, JR_STL, JR_STL, (s32)stalls);
+    if (dual) ppc_addi(&g->c, JR_DUAL, JR_DUAL, (s32)dual);
+}
+
+static void key_from_sim(RspKey *k, const H64RspSim *s)
+{
+    memset(k, 0, sizeof(*k));
+    memcpy(k->stage, s->stage, sizeof(k->stage));
+    k->singleIssue = s->singleIssue;
+}
+
+static void sim_from_key(H64RspSim *s, const RspKey *k)
+{
+    memset(s, 0, sizeof(*s));
+    memcpy(s->stage, k->stage, sizeof(s->stage));
+    s->singleIssue = k->singleIssue;
+}
+
+static void key_from_rsp(RspKey *k, const H64Rsp *rsp)
+{
+    memset(k, 0, sizeof(*k));
+    memcpy(k->stage, rsp->stage, sizeof(k->stage));
+    k->singleIssue = rsp->singleIssue;
+}
+
+static RspBlock *find_block(RspPool *p, u32 pc, const RspKey *k)
+{
+    RspBlock *b;
+    for (b = p->head[pc >> 2]; b; b = b->next)
+        if (!memcmp(&b->key, k, sizeof(*k))) return b;
+    return 0;
+}
+
+static void flush_all(H64RspJit *j, H64System *sys)
+{
+    u32 i;
+    for (i = 0; i < j->nPools; i++) free(j->pools[i]);
+    j->nPools = 0;
+    j->cur = 0;
+    j->nBlocks = 0;
+    j->nMid = 0;
+    j->memUsed = j->runtimeEnd;
+    j->loopBlock = 0;
+    j->stats.flushes++;
+    sys->rsp.imemDirty = 1;
+}
+
+// Exit tail: counts, then a branch (patched when linked) to a stub that
+// leaves with the exit record.
+static void emit_exit(Gen *g, RspExit *e, u32 *stubs, u32 *nStubs)
+{
+    add_counts(g, e->clocks, e->insns, e->stalls, e->dual);
+    if (e->kind == EX_JR)
+    {
+        ppc_stw(&g->c, JR_TARGET, OFF(pc), JR_RSP);
+        ppc_stw(&g->c, JR_TARGET, OFF(delayTarget), JR_RSP);
+    }
+    stubs[(*nStubs)++] = ppc_b_fwd(&g->c);
+}
+
+// A group whose start the catch-up may not reach: the block leaves there,
+// with the registers it changed stored, in the state the interpreter would
+// have stopped in (tails emitted after the block).
+struct MidExit
+{
+    u32 at;             // the bc to patch
+    RspExit *e;
+    int owner[N_SLOTS], dirty[N_SLOTS];
+};
+
+static void mid_check(Gen *g, H64RspJit *j, MidExit *mids, u32 *nMids, RspBlock *b, u32 pc, const H64RspSim *cur,
+                      u32 clkNeeded, u32 clk, u32 ins, u32 stl, u32 dl)
+{
+    MidExit *m = &mids[*nMids];
+    RspExit *e = &j->mid[j->nMid + *nMids];
+    memset(e, 0, sizeof(*e));
+    e->kind = EX_BUDGET;
+    e->target = pc;
+    key_from_sim(&e->key, cur);
+    e->block = b;
+    e->clocks = clk;
+    e->insns = ins;
+    e->stalls = stl;
+    e->dual = dl;
+    m->e = e;
+    memcpy(m->owner, g->owner, sizeof(m->owner));
+    memcpy(m->dirty, g->dirty, sizeof(m->dirty));
+    ppc_cmpwi(&g->c, 0, JR_FRAC, (s32)(3 + 3 * clkNeeded));
+    m->at = ppc_bc_fwd(&g->c, 12, 0, PPC_LT);
+    (*nMids)++;
+}
+
+static RspBlock *compile(H64System *sys, RspPool *p, u32 pc0, const RspKey *key)
+{
+    H64RspJit *j = sys->rspJit;
+    const u8 *im = sys->spMem + 0x1000;
+    Gen g;
+    RspBlock *b;
+    H64RspSim cur;
+    u32 pc = pc0, groups = 0, clk = 0, ins = 0, stl = 0, dl = 0, clkBeforeLast = 0, needAt;
+    u32 stubAt[3], nStubs = 0, k, words;
+    int allPure = 1, ended = 0;
+    u32 totalIns = 0, nMids = 0;
+    MidExit mids[MAX_GROUPS + 2];
+    if (j->nBlocks >= MAX_BLOCKS || j->nMid + MAX_GROUPS + 2 > MAX_MID || j->memUsed + BLOCK_WORDS * 4 + 256 > j->memSize)
+        return 0;
+    b = &j->blocks[j->nBlocks];
+    memset(b, 0, sizeof(*b));
+    b->pc = pc0;
+    b->key = *key;
+    memset(&g, 0, sizeof(g));
+    g.sys = sys;
+    g.c.buf = (u32 *)(j->mem + j->memUsed);
+    g.c.cap = BLOCK_WORDS;
+    rc_init(&g);
+    sim_from_key(&cur, key);
+    ppc_cmpwi(&g.c, 0, JR_FRAC, 3);   // the first group starts when cycleFrac >= 3
+    needAt = 0;
+    (void)needAt;
+    stubAt[nStubs++] = ppc_bc_fwd(&g.c, 12, 0, PPC_LT);   // no budget
+    while (!ended && groups < MAX_GROUPS)
+    {
+        u32 w0 = h64_load_be32(im + pc), w1 = h64_load_be32(im + ((pc + 4) & 0xFFC));
+        u32 issued, s, d, cgrp, brWord = 0, brPc = 0, dsPc, ds, n;
+        H64RspSim t = cur;
+        H64RspOp o0, o1;
+        if (!compilable(w0)) break;
+        cgrp = h64_rsp_sim_group(&t, w0, w1, 0, 0, &issued, &s, &d);
+        if (issued == 2 && !compilable(w1)) break;
+        h64_rsp_decode_op(w0, &o0);
+        h64_rsp_decode_op(w1, &o1);
+        if (o0.flags & H64_RSPOP_BRANCH) { brWord = w0; brPc = pc; }
+        else if (issued == 2 && (o1.flags & H64_RSPOP_BRANCH)) { brWord = w1; brPc = (pc + 4) & 0xFFF; }
+        if (!brWord)
+        {
+            if (!(o0.flags & H64_RSPOP_PURE) || (issued == 2 && !(o1.flags & H64_RSPOP_PURE))) allPure = 0;
+            if (groups) mid_check(&g, j, mids, &nMids, b, pc, &cur, clk, clk, ins, stl, dl);
+            emit_op(&g, w0, pc);
+            if (issued == 2) emit_op(&g, w1, (pc + 4) & 0xFFF);
+            clkBeforeLast = clk;
+            cur = t;
+            clk += cgrp; ins += issued; stl += s; dl += d;
+            pc = (pc + 4 * issued) & 0xFFF;
+            groups++;
+            if (g.c.pos > BLOCK_WORDS - 600) break;
+            continue;
+        }
+        // A branch and its delay slot (a group of its own: a branch group
+        // makes the next one single-issue).
+        dsPc = (brPc + 4) & 0xFFF;
+        ds = h64_load_be32(im + dsPc);
+        if (!compilable(ds) || is_branch(ds)) break;
+        {
+            H64RspSim tT = cur, tN = cur;
+            u32 bit = 0, target, bo, cT, cN, cdT, cdN, iT, iN, sT, sN, dT, dN, i2, s2, d2, dsNext;
+            int dynamic, cond;
+            RspExit *eT = &b->exits[0], *eN = &b->exits[1];
+            H64RspOp od;
+            {
+                // The branch group and its delay slot both, or neither (the
+                // interpreter then stops between them).
+                H64RspSim tb = cur;
+                u32 cb = h64_rsp_sim_group(&tb, w0, w1, 0, 0, &i2, &s2, &d2);
+                mid_check(&g, j, mids, &nMids, b, pc, &cur, clk + cb, clk, ins, stl, dl);
+            }
+            if (issued == 2)
+            {
+                if (!(o0.flags & H64_RSPOP_PURE)) allPure = 0;
+                emit_op(&g, w0, pc);
+            }
+            bo = emit_branch_head(&g, brWord, brPc, &bit, &dynamic, &target);
+            cond = bo != 0;
+            if (((brWord >> 26) == 0x01 && (RT(brWord) & 0x10)) || (brWord >> 26) == 0x03 ||
+                ((brWord >> 26) == 0x00 && (brWord & 0x3F) == 0x09))
+                allPure = 0;   // links: not a wait loop
+            dsNext = h64_load_be32(im + ((dsPc + 4) & 0xFFC));
+            cT = h64_rsp_sim_group(&tT, w0, w1, 1, target, &iT, &sT, &dT);
+            cdT = h64_rsp_sim_group(&tT, ds, dsNext, 0, 0, &i2, &s2, &d2);
+            sT += s2; dT += d2;
+            cN = h64_rsp_sim_group(&tN, w0, w1, 0, 0, &iN, &sN, &dN);
+            cdN = h64_rsp_sim_group(&tN, ds, dsNext, 0, 0, &i2, &s2, &d2);
+            sN += s2; dN += d2;
+            h64_rsp_decode_op(ds, &od);
+            if (!(od.flags & H64_RSPOP_PURE)) allPure = 0;
+            emit_op(&g, ds, dsPc);
+            rc_store(&g, 0);
+            clkBeforeLast = clk + (cT > cN ? cT : cN);
+            n = ins + issued + 1;
+            totalIns = n;
+            // Taken path (always, for jumps), then the fallthrough.
+            {
+                u32 skip = 0;
+                if (cond) skip = ppc_bc_fwd(&g.c, bo ^ 8, 2, bit);   // not taken: on to the fallthrough exit
+                eT->kind = dynamic ? EX_JR : EX_STATIC;
+                eT->target = target;
+                key_from_sim(&eT->key, &tT);
+                eT->block = b;
+                eT->clocks = clk + cT + cdT;
+                eT->insns = n;
+                eT->stalls = stl + sT;
+                eT->dual = dl + dT;
+                eT->selfLoop = !dynamic && allPure && target == pc0 && !memcmp(&eT->key, key, sizeof(*key));
+                if (!dynamic)
+                {
+                    ppc_li32u(&g.c, 0, target);
+                    ppc_stw(&g.c, 0, OFF(delayTarget), JR_RSP);
+                }
+                emit_exit(&g, eT, stubAt, &nStubs);
+                if (cond)
+                {
+                    ppc_patch_here(&g.c, skip);
+                    eN->kind = EX_STATIC;
+                    eN->target = (dsPc + 4) & 0xFFF;
+                    key_from_sim(&eN->key, &tN);
+                    eN->block = b;
+                    eN->clocks = clk + cN + cdN;
+                    eN->insns = n;
+                    eN->stalls = stl + sN;
+                    eN->dual = dl + dN;
+                    emit_exit(&g, eN, stubAt, &nStubs);
+                }
+            }
+            groups += 2;
+            ended = cond ? 2 : 1;
+        }
+    }
+    if (!groups)
+    {
+        bit_set(p->nocomp, pc0);
+        return 0;
+    }
+    if (!ended)
+    {
+        // Stopped before an instruction left to the interpreter, or long enough.
+        RspExit *e = &b->exits[0];
+        rc_store(&g, 0);
+        e->kind = EX_STATIC;
+        e->target = pc;
+        key_from_sim(&e->key, &cur);
+        e->block = b;
+        e->clocks = clk;
+        e->insns = ins;
+        e->stalls = stl;
+        e->dual = dl;
+        emit_exit(&g, e, stubAt, &nStubs);
+        ended = 1;
+        totalIns = ins;
+    }
+    b->need = 3 * clkBeforeLast + 3;
+    if (b->need > 32767 || g.c.overflow)
+    {
+        bit_set(p->nocomp, pc0);
+        return 0;
+    }
+    // Budget tails: the registers dirty at that point, the counts so far.
+    for (k = 0; k < nMids; k++)
+    {
+        MidExit *m = &mids[k];
+        int s;
+        ppc_patch_here(&g.c, m->at);
+        for (s = 0; s < N_SLOTS; s++)
+            if (m->owner[s] > 0 && m->dirty[s]) ppc_stw(&g.c, slot_reg(s), OFF_R(m->owner[s]), JR_RSP);
+        add_counts(&g, m->e->clocks, m->e->insns, m->e->stalls, m->e->dual);
+        put_ptr(&g, 3, m->e);
+        branch_to(&g.c, j->rtExit);
+    }
+    b->entry.kind = EX_NOBUDGET;
+    b->entry.block = b;
+    // Stubs: each leaves with its record in r3.
+    for (k = 0; k < nStubs; k++)
+    {
+        RspExit *e = k == 0 ? &b->entry : &b->exits[k - 1];
+        ppc_patch_here(&g.c, stubAt[k]);
+        if (k) e->patch = g.c.buf + stubAt[k];
+        put_ptr(&g, 3, e);
+        branch_to(&g.c, j->rtExit);
+    }
+    if (g.c.overflow)
+    {
+        bit_set(p->nocomp, pc0);
+        return 0;
+    }
+    b->body = g.c.buf;
+    words = g.c.pos;
+    if (j->flushIcache) j->flushIcache(b->body, words * 4);
+    j->memUsed = (j->memUsed + words * 4 + 63) & ~63u;
+    j->nBlocks++;
+    j->nMid += nMids;
+    j->stats.compiles++;
+    b->next = p->head[pc0 >> 2];
+    p->head[pc0 >> 2] = b;
+    // The instructions after the first: a catch-up that ends inside the
+    // block leaves the interpreter there, which runs on to a block start.
+    for (k = 1; k < totalIns; k++) bit_set(p->inside, (pc0 + 4 * k) & 0xFFF);
+    return b;
+}
+
+// ---- Runtime ----
+static void emit_runtime(H64RspJit *j)
+{
+    H64PpcCode c;
+    u8 *start = j->mem;
+    u32 r;
+#if defined(H64_JIT_ABI_ELFV1)
+    start += 32;
+#endif
+    memset(&c, 0, sizeof(c));
+    c.buf = (u32 *)start;
+    c.cap = 1024;
+#if defined(H64_JIT_ABI_XBOX)
+    ppc_stwu(&c, 1, -FRAME, 1);
+#else
+    ppc_stdu(&c, 1, -FRAME, 1);
+#endif
+    ppc_mflr(&c, 0);
+    ppc_std(&c, 0, FRAME_LR, 1);
+    ppc_mfcr(&c, 0);
+    ppc_stw(&c, 0, FRAME_CR, 1);
+    for (r = 14; r < 32; r++) ppc_std(&c, r, FRAME_GPR(r), 1);
+    ppc_mr(&c, JR_SYS, 3);
+    ppc_li32u(&c, 0, (u32)offsetof(H64System, rsp));
+    ppc_add(&c, JR_RSP, JR_SYS, 0);
+    ppc_li32u(&c, 0, (u32)offsetof(H64System, spMem));
+    ppc_add(&c, JR_DMEM, JR_SYS, 0);
+    ppc_lwz(&c, JR_FRAC, OFF(cycleFrac), JR_RSP);
+    ppc_extsw(&c, JR_FRAC, JR_FRAC);
+    ppc_li(&c, JR_CLK, 0);
+    ppc_li(&c, JR_INS, 0);
+    ppc_li(&c, JR_STL, 0);
+    ppc_li(&c, JR_DUAL, 0);
+    ppc_li(&c, JR_ZERO, 0);
+    ppc_mtctr(&c, 4);
+    ppc_bctr(&c);
+    j->rtExit = c.buf + c.pos;
+    ppc_stw(&c, JR_FRAC, OFF(cycleFrac), JR_RSP);
+    ppc_ld(&c, 0, OFF(clocks), JR_RSP);
+    ppc_add(&c, 0, 0, JR_CLK);
+    ppc_std(&c, 0, OFF(clocks), JR_RSP);
+    ppc_ld(&c, 0, OFF(instructions), JR_RSP);
+    ppc_add(&c, 0, 0, JR_INS);
+    ppc_std(&c, 0, OFF(instructions), JR_RSP);
+    ppc_ld(&c, 0, OFF(stalls), JR_RSP);
+    ppc_add(&c, 0, 0, JR_STL);
+    ppc_std(&c, 0, OFF(stalls), JR_RSP);
+    ppc_ld(&c, 0, OFF(dualIssues), JR_RSP);
+    ppc_add(&c, 0, 0, JR_DUAL);
+    ppc_std(&c, 0, OFF(dualIssues), JR_RSP);
+    ppc_lwz(&c, 0, FRAME_CR, 1);
+    ppc_mtcrf(&c, 0x38, 0);   // cr2..cr4
+    ppc_ld(&c, 0, FRAME_LR, 1);
+    ppc_mtlr(&c, 0);
+    for (r = 14; r < 32; r++) ppc_ld(&c, r, FRAME_GPR(r), 1);
+    ppc_addi(&c, 1, 1, FRAME);
+    ppc_blr(&c);
+#if defined(H64_JIT_ABI_ELFV1)
+    {
+        u64 *desc = (u64 *)j->mem;
+        desc[0] = (u64)(uintptr_t)start;
+        desc[1] = 0;
+        desc[2] = 0;
+        j->enterFn = (void *)desc;
+    }
+#else
+    j->enterFn = (void *)start;
+#endif
+    j->runtimeEnd = ((u32)(start - j->mem) + c.pos * 4 + 63) & ~63u;
+    j->memUsed = j->runtimeEnd;
+    if (j->flushIcache) j->flushIcache(j->mem, j->runtimeEnd);
+}
+
+static u32 imem_hash(const u8 *im)
+{
+    u32 h = 2166136261u, i;
+    for (i = 0; i < 0x1000; i += 4) h = (h ^ h64_load_be32(im + i)) * 16777619u;
+    return h;
+}
+
+static RspPool *select_pool(H64System *sys)
+{
+    H64RspJit *j = sys->rspJit;
+    const u8 *im = sys->spMem + 0x1000;
+    u32 h = imem_hash(im), i;
+    RspPool *p;
+    sys->rsp.imemDirty = 0;
+    for (i = 0; i < j->nPools; i++)
+        if (j->pools[i]->hash == h && !memcmp(j->pools[i]->imem, im, 0x1000))
+            return j->cur = j->pools[i];
+    if (j->nPools >= MAX_POOLS) flush_all(j, sys);
+    sys->rsp.imemDirty = 0;
+    p = (RspPool *)calloc(1, sizeof(RspPool));
+    if (!p) return j->cur = 0;
+    p->hash = h;
+    memcpy(p->imem, im, 0x1000);
+    j->pools[j->nPools++] = p;
+    j->stats.pools++;
+    return j->cur = p;
+}
+
+static RspBlock *get_block(H64System *sys, u32 pc, const RspKey *k, int fromInterp)
+{
+    H64RspJit *j = sys->rspJit;
+    RspPool *p = j->cur;
+    RspBlock *b = find_block(p, pc, k);
+    if (b) return b;
+    (void)fromInterp;
+    if (bit_get(p->nocomp, pc)) return 0;
+    b = compile(sys, p, pc, k);
+    if (!b && (j->nBlocks >= MAX_BLOCKS || j->memUsed + BLOCK_WORDS * 4 + 256 > j->memSize))
+    {
+        flush_all(j, sys);
+        if (!select_pool(sys)) return 0;
+        b = compile(sys, j->cur, pc, k);
+    }
+    return b;
+}
+
+static void link(H64RspJit *j, u32 *patch, const RspBlock *to)
+{
+    s32 off = (s32)((const u8 *)to->body - (const u8 *)patch);
+    *patch = 0x48000000u | ((u32)off & 0x03FFFFFCu);
+    if (j->flushIcache) j->flushIcache(patch, 4);
+    j->stats.links++;
+}
+
+static void set_state(H64Rsp *rsp, u32 pc, const RspKey *k)
+{
+    rsp->pc = pc & 0xFFF;
+    rsp->nextPc = (pc + 4) & 0xFFF;
+    memcpy(rsp->stage, k->stage, sizeof(rsp->stage));
+    rsp->singleIssue = k->singleIssue;
+    rsp->delaySlot = 0;
+    rsp->branchTaken = 0;
+}
+
+// --rsp-jit-check: the block runs on its own, then the interpreter runs the
+// same instructions from a copy of the state; any difference is reported.
+static void check_block(H64System *sys, RspBlock *b)
+{
+    static H64Rsp before, after;
+    static u8 dmemBefore[0x1000], dmemAfter[0x1000];
+    H64Rsp *rsp = &sys->rsp;
+    H64RspJit *j = sys->rspJit;
+    RspExit *e;
+    u64 insns;
+    before = *rsp;
+    memcpy(dmemBefore, sys->spMem, 0x1000);
+    e = (RspExit *)((EnterFn)j->enterFn)(sys, b->body);
+    if (e->kind == EX_NOBUDGET) set_state(rsp, e->block->pc, &e->block->key);
+    else if (e->kind == EX_STATIC || e->kind == EX_BUDGET) set_state(rsp, e->target, &e->key);
+    else { RspKey k = e->key; if (rsp->pc & 4) k.singleIssue = 1; set_state(rsp, rsp->pc, &k); }
+    after = *rsp;
+    memcpy(dmemAfter, sys->spMem, 0x1000);
+    *rsp = before;
+    memcpy(sys->spMem, dmemBefore, 0x1000);
+    insns = after.instructions;
+    while (rsp->instructions < insns && !(rsp->status & 1))
+        rsp->cycleFrac -= 3 * (s32)h64_rsp_issue(sys);
+    if (memcmp(rsp->r, after.r, sizeof(rsp->r)) || rsp->pc != after.pc || rsp->cycleFrac != after.cycleFrac ||
+        rsp->clocks != after.clocks || memcmp(rsp->stage, after.stage, sizeof(rsp->stage)) ||
+        rsp->singleIssue != after.singleIssue || rsp->delaySlot != after.delaySlot || rsp->delayTarget != after.delayTarget ||
+        rsp->stalls != after.stalls || rsp->dualIssues != after.dualIssues || memcmp(sys->spMem, dmemAfter, 0x1000) ||
+        memcmp(rsp->vr, after.vr, sizeof(rsp->vr)))
+    {
+        u32 i;
+        H64_WARN("[rspjit] check: block %03X (exit kind %d) differs: pc %03X/%03X frac %d/%d clocks %llu/%llu stalls %llu/%llu dual %llu/%llu single %d/%d slot %d/%d dt %03X/%03X",
+                 b->pc, e->kind, rsp->pc, after.pc, rsp->cycleFrac, after.cycleFrac, (unsigned long long)rsp->clocks,
+                 (unsigned long long)after.clocks, (unsigned long long)rsp->stalls, (unsigned long long)after.stalls,
+                 (unsigned long long)rsp->dualIssues, (unsigned long long)after.dualIssues, rsp->singleIssue, after.singleIssue,
+                 rsp->delaySlot, after.delaySlot, rsp->delayTarget, after.delayTarget);
+        for (i = 0; i < 32; i++)
+            if (rsp->r[i] != after.r[i]) H64_WARN("[rspjit]   r%u %08X (interpreter) %08X (recompiled)", i, rsp->r[i], after.r[i]);
+        for (i = 0; i < 3; i++)
+            if (memcmp(&rsp->stage[i], &after.stage[i], sizeof(rsp->stage[i])))
+                H64_WARN("[rspjit]   stage %u: %08X %08X %u / %08X %08X %u", i, rsp->stage[i].rWrite, rsp->stage[i].vWrite,
+                         rsp->stage[i].load, after.stage[i].rWrite, after.stage[i].vWrite, after.stage[i].load);
+        if (memcmp(sys->spMem, dmemAfter, 0x1000)) H64_WARN("[rspjit]   DMEM differs");
+    }
+    // Go on from the interpreter's state (it is the reference).
+}
+
+void h64_rsp_jit_advance(H64System *sys)
+{
+    H64Rsp *rsp = &sys->rsp;
+    H64RspJit *j = sys->rspJit;
+    int fromInterp = 1;
+    j->loopBlock = 0;
+    while (rsp->cycleFrac >= 3)
+    {
+        RspKey k;
+        RspBlock *b;
+        RspExit *e;
+        if ((rsp->status & 0x20) || rsp->delaySlot || (rsp->pc & 3))   // single step (SP_STATUS), mid-branch, odd pc
+        {
+            j->stats.interpGroups++;
+            j->stats.interpWhy[3]++;
+            if (h64_rsp_interp_group(sys)) return;
+            fromInterp = 1;
+            continue;
+        }
+        if (rsp->imemDirty || !j->cur)
+            if (!select_pool(sys)) { if (h64_rsp_interp_group(sys)) return; continue; }
+        key_from_rsp(&k, rsp);
+        b = get_block(sys, rsp->pc, &k, fromInterp);
+        if (!b)
+        {
+            j->stats.interpGroups++;
+            j->stats.interpWhy[b ? 0 : bit_get(j->cur->inside, rsp->pc) && !bit_get(j->cur->nocomp, rsp->pc) ? 1 : 2]++;
+            if (h64_rsp_interp_group(sys)) return;
+            fromInterp = 1;
+            continue;
+        }
+        j->stats.entries++;
+        if (j->check)
+        {
+            check_block(sys, b);
+            fromInterp = 1;
+            continue;
+        }
+        e = (RspExit *)((EnterFn)j->enterFn)(sys, b->body);
+        fromInterp = 0;
+        if (e->kind == EX_NOBUDGET)
+        {
+            j->stats.exitsBudget++;
+            set_state(rsp, e->block->pc, &e->block->key);
+            continue;
+        }
+        if (e->kind == EX_BUDGET)
+        {
+            j->stats.exitsBudget++;
+            set_state(rsp, e->target, &e->key);
+            // Cycles left but not for a branch and its delay slot: the
+            // interpreter runs the branch group and stops between them.
+            if (rsp->cycleFrac >= 3)
+            {
+                j->stats.interpGroups++;
+                j->stats.interpWhy[0]++;
+                if (h64_rsp_interp_group(sys)) return;
+                fromInterp = 1;
+            }
+            continue;
+        }
+        if (e->kind == EX_JR)
+        {
+            RspKey jk = e->key;
+            j->stats.exitsJr++;
+            if (rsp->pc & 4) jk.singleIssue = 1;
+            set_state(rsp, rsp->pc, &jk);
+            continue;
+        }
+        set_state(rsp, e->target, &e->key);
+        j->stats.exitsStatic++;
+        if (e->selfLoop)
+        {
+            // A wait loop: from the second time round in this catch-up with the
+            // same registers, every further turn is the same until it ends.
+            RspBlock *lb = e->block;
+            if (!sys->options.rspNoLoopSkip && j->loopBlock == lb && !memcmp(j->loopR, rsp->r, sizeof(rsp->r)) &&
+                rsp->cycleFrac >= (s32)lb->need)
+            {
+                u64 n = (u64)(rsp->cycleFrac - (s32)lb->need) / (3 * e->clocks);
+                if (n)
+                {
+                    rsp->cycleFrac -= (s32)(3 * n * e->clocks);
+                    rsp->clocks += n * e->clocks;
+                    rsp->instructions += n * e->insns;
+                    rsp->stalls += n * e->stalls;
+                    rsp->dualIssues += n * e->dual;
+                    rsp->loopSkipped += n * e->insns;
+                    j->stats.loopSkipped += n * e->insns;
+                }
+            }
+            j->loopBlock = lb;
+            memcpy(j->loopR, rsp->r, sizeof(rsp->r));
+            continue;
+        }
+        {
+            // Link the exit to the block it leads to (a flush while compiling
+            // it drops every block, this exit's too: copies first).
+            u32 *patch = e->patch, target = e->target;
+            u64 flushes = j->stats.flushes;
+            RspKey tk = e->key;
+            RspBlock *t = get_block(sys, target, &tk, 0);
+            if (t && patch && flushes == j->stats.flushes) link(j, patch, t);
+        }
+    }
+}
+
+int h64_rsp_jit_init(H64System *sys, void *execMem, u32 size, void (*flushIcache)(void *addr, u32 len))
+{
+    H64RspJit *j;
+    if (!H64_JIT_CAN_RUN || !execMem || size < 262144) return -1;
+    j = (H64RspJit *)calloc(1, sizeof(H64RspJit));
+    if (!j) return -1;
+    j->blocks = (RspBlock *)calloc(MAX_BLOCKS, sizeof(RspBlock));
+    j->mid = (RspExit *)calloc(MAX_MID, sizeof(RspExit));
+    if (!j->blocks || !j->mid) { free(j->blocks); free(j->mid); free(j); return -1; }
+    j->mem = (u8 *)execMem;
+    j->memSize = size;
+    j->flushIcache = flushIcache;
+    emit_runtime(j);
+    sys->rspJit = j;
+    sys->rsp.imemDirty = 1;
+    return 0;
+}
+
+void h64_rsp_jit_free(H64System *sys)
+{
+    H64RspJit *j = sys->rspJit;
+    u32 i;
+    if (!j) return;
+    for (i = 0; i < j->nPools; i++) free(j->pools[i]);
+    free(j->blocks);
+    free(j->mid);
+    free(j);
+    sys->rspJit = 0;
+}
+
+const H64RspJitStats *h64_rsp_jit_stats(const H64System *sys) { return sys->rspJit ? &sys->rspJit->stats : 0; }
+
+void h64_rsp_jit_set_check(H64System *sys, int on)
+{
+    if (sys->rspJit) sys->rspJit->check = on;
+}

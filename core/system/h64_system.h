@@ -88,6 +88,7 @@ struct H64Options
 {
     int hleBoot;        // 1: skip IPL3 and set up its results directly
     int rspNoLoopSkip;  // 1: the LLE RSP runs its wait loops instruction by instruction (A/B checks)
+    int rspNoJit;       // 1: the LLE RSP is interpreted even when its recompiler is set up
     int emux;           // 1: answer the EMUX emulator-extension COP0 instructions
                         //    (XDETECT/XLOG/XIOCTL, used by n64-systemtest); 0: NOPs
     int noRdpDraw;      // 1: RDP commands are accepted (syncs, interrupts) but nothing is drawn;
@@ -265,6 +266,7 @@ struct H64System
     H64CpuSprite cpuSprite[4];
     u32 cpuSpriteNext;
     H64RspDecode rspDecode;
+    struct H64RspJit *rspJit;   // RSP recompiler (NULL: interpreter; h64_rsp_jit.cpp)
 };
 
 // Creates a system for a ROM image (any dump order). Returns 0 or -1.

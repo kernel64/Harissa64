@@ -26,6 +26,7 @@
 #include "../../core/common/h64_version.h"
 #include "../../core/common/h64_fenv.h"
 #include "../../core/system/h64_system.h"
+#include "../../core/rsp/h64_rsp_jit.h"
 #include "../../core/system/h64_profile.h"
 #include "../../core/cheat/h64_cheat.h"
 #include "../../core/rdp/h64_rdp_state.h"
@@ -56,6 +57,8 @@ extern "C" VOID NTAPI KeSweepIcacheRange(PVOID Address, SIZE_T Size);
 // slow paths in the second); 16 MB filled up every ~40 s on DK64 and Conker,
 // and each flush recompiled ~6000 blocks.
 #define JIT_BYTES (32u * 1024u * 1024u)
+// Its last 2 MB hold the RSP recompiler's code (h64_rsp_jit.cpp).
+#define RSP_JIT_BYTES (2u * 1024u * 1024u)
 #pragma section(".jitc", read, write, execute)
 __declspec(allocate(".jitc")) static unsigned int s_jitMem[JIT_BYTES / 4] = { 1 };
 
@@ -566,6 +569,7 @@ static int s_fastFpu;    // fastfpu=1
 static int s_fullExits;  // fullexits=1
 static int s_statusFast = 1;  // statusfast=0
 static int s_noSuper;    // superblocks=0
+static int s_rspJit = 1; // rspjit=0: the LLE RSP is interpreted
 
 static u32 s_cpi = 2;    // cpi=N
 
@@ -634,13 +638,15 @@ static H64System *MakeSystem(const u8 *rom, u32 size, int jit)
 {
     H64System *sys = (H64System *)malloc(sizeof(H64System));
     if (!sys || h64_system_init(sys, rom, size, 0)) { free(sys); return NULL; }
-    if (jit && h64_jit_init(sys, s_jitMem, JIT_BYTES, FlushIcache))
+    if (jit && h64_jit_init(sys, s_jitMem, JIT_BYTES - RSP_JIT_BYTES, FlushIcache))
     {
         H64_ERROR("[jit] h64_jit_init failed");
         h64_system_free(sys);
         free(sys);
         return NULL;
     }
+    if (jit && s_rspJit && h64_rsp_jit_init(sys, (u8 *)s_jitMem + JIT_BYTES - RSP_JIT_BYTES, RSP_JIT_BYTES, FlushIcache))
+        H64_WARN("[rspjit] h64_rsp_jit_init failed: the RSP is interpreted");
     if (sys->jit) sys->jit->noFpu = s_jitNoFpu;
     if (sys->jit) sys->jit->noRegCache = s_noRegCache;
     if (sys->jit) sys->jit->noFpCache = s_noFpCache;
@@ -1881,9 +1887,20 @@ static int RunGame(IDirect3DDevice9 *dev, Config *c, const char *romPath)
                     rspInsPrev = sys->rsp.instructions;
                     rspSkipPrev = sys->rsp.loopSkipped;
                     if (ran)
-                        H64_INFO("[rsp] per frame: %llu instructions run, %llu skipped in wait loops, %.0f ns each (rsp lle time / run)",
+                    {
+                        const H64RspJitStats *rs = h64_rsp_jit_stats(sys);
+                        static H64RspJitStats rsPrev;
+                        H64_INFO("[rsp] per frame: %llu instructions run, %llu skipped in wait loops, %.0f ns each (rsp lle time / run)"
+                                 "; recompiler: %llu entries, %llu groups interpreted, +%llu blocks, +%llu pools, +%llu flushes",
                                  (unsigned long long)(ran / framesSincePerf), (unsigned long long)(skip / framesSincePerf),
-                                 rsp * 1e6 * framesSincePerf / (double)ran);
+                                 rsp * 1e6 * framesSincePerf / (double)ran,
+                                 rs ? (unsigned long long)((rs->entries - rsPrev.entries) / framesSincePerf) : 0ull,
+                                 rs ? (unsigned long long)((rs->interpGroups - rsPrev.interpGroups) / framesSincePerf) : 0ull,
+                                 rs ? (unsigned long long)(rs->compiles - rsPrev.compiles) : 0ull,
+                                 rs ? (unsigned long long)(rs->pools - rsPrev.pools) : 0ull,
+                                 rs ? (unsigned long long)(rs->flushes - rsPrev.flushes) : 0ull);
+                        if (rs) rsPrev = *rs;
+                    }
                 }
                 if (js)
                 {
@@ -2015,6 +2032,7 @@ int __cdecl main()
     s_fullExits = cfg.fullExits;
     s_statusFast = cfg.statusFast;
     s_noSuper = !cfg.superblocks;
+    s_rspJit = cfg.rspJit;
     s_cpi = cfg.cpi >= 1 && cfg.cpi <= 8 ? (u32)cfg.cpi : 2;
     H64_INFO("[main] settings: mode=%s cpu=%s hle=%d rom=%s jitfpu=%d cpi=%d regcache=%d", cfg.mode, cfg.cpu, cfg.hle, cfg.rom[0] ? cfg.rom : "(auto)",
              cfg.jitFpu, cfg.cpi, cfg.regCache);

@@ -25,9 +25,9 @@ void h64_jit_reset(H64System *sys)
     // Empty entries hold a misaligned pc that rtIndirect never looks up: with 0,
     // a jump to address 0 (Bomberman 64 after START) found an empty entry and
     // branched to a null block.
-    memset(j->indPc, 0xFF, 1024 * sizeof(u32));
-    memset(j->indBody, 0, 1024 * sizeof(u32 *));
-    memset(j->indEnt, 0xFF, 1024);
+    memset(j->indPc, 0xFF, H64_JIT_IND_SIZE * sizeof(u32));
+    memset(j->indBody, 0, H64_JIT_IND_SIZE * sizeof(u32 *));
+    memset(j->indEnt, 0xFF, H64_JIT_IND_SIZE);
     memset(j->codeMap, 0, (H64_RDRAM_SIZE >> H64_JIT_CHUNK_SHIFT) * sizeof(u16));
     j->blockCount = 0;
     j->linkCount = 0;
@@ -62,9 +62,9 @@ int h64_jit_init(H64System *sys, void *execMem, u32 size, void (*flushIcache)(vo
     j->linkCap = 65536;
     j->links = (H64JitLink *)calloc(j->linkCap, sizeof(H64JitLink));
     j->codeMap = (u16 *)calloc(H64_RDRAM_SIZE >> H64_JIT_CHUNK_SHIFT, sizeof(u16));
-    j->indPc = (u32 *)calloc(1024, sizeof(u32));
-    j->indBody = (u32 **)calloc(1024, sizeof(u32 *));
-    j->indEnt = (s8 *)malloc(1024);
+    j->indPc = (u32 *)calloc(H64_JIT_IND_SIZE, sizeof(u32));
+    j->indBody = (u32 **)calloc(H64_JIT_IND_SIZE, sizeof(u32 *));
+    j->indEnt = (s8 *)malloc(H64_JIT_IND_SIZE);
     if (!j->blocks || !j->links || !j->codeMap || !j->indPc || !j->indBody || !j->indEnt)
     {
         free(j->blocks); free(j->links); free(j->codeMap); free(j->indPc); free(j->indBody); free(j->indEnt); free(j);
@@ -153,7 +153,7 @@ static void unlink_block(H64Jit *j, H64JitBlock *b)
     }
     b->linkHead = -1;
     {
-        u32 k = (b->vpc >> 2) & 1023;   // its indirect-jump entry
+        u32 k = (b->vpc >> 2) & (H64_JIT_IND_SIZE - 1);   // its indirect-jump entry
         if (j->indBody[k] == b->body) { j->indBody[k] = 0; j->indPc[k] = 0xFFFFFFFFu; j->indEnt[k] = -1; }
     }
 }
@@ -452,7 +452,7 @@ void h64_jit_run_one(H64System *sys)
     if (b->kernel && b->valid && !b->idle && !j->noLink && b->body &&
         ((pc32 >= 0x80000000u && pc32 < 0xC0000000u) || tlbEntry >= 0))
     {
-        u32 k = (pc32 >> 2) & 1023;
+        u32 k = (pc32 >> 2) & (H64_JIT_IND_SIZE - 1);
         j->indPc[k] = pc32;
         j->indBody[k] = b->body;
         j->indEnt[k] = (s8)((pc32 >= 0x80000000u && pc32 < 0xC0000000u) ? -1 : tlbEntry);

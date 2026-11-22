@@ -221,6 +221,7 @@ void h64_rsp_reset(H64System *sys)
     memset(rsp, 0, sizeof(*rsp));
     rsp->status = ST_HALT;
     rsp->nextPc = 4;
+    rsp->imemDirty = 1;
     rsp->current.length = 0xFF8;
     rsp->pending.length = 0;
     h64_rsp_vu_init_tables(rsp);
@@ -256,6 +257,7 @@ void h64_sp_dma_event(H64System *sys)
     u32 i;
     if (!rsp->dmaBusy) return;
     if (d->toRdram) h64_jit_notify_write(sys, d->dramAddr & 0xFFFFF8, d->length + 8);
+    else if (d->memAddr & 0x1000) rsp->imemDirty = 1;
     for (i = 0; i <= d->length; i += 8)
     {
         u32 m = (d->memAddr & 0x1000) | (d->memAddr & 0xFF8);
@@ -342,7 +344,7 @@ void h64_sp_write(H64System *sys, u32 reg, u32 v)
         int wasHalted = (s & ST_HALT) != 0, i;
         // Each clear/set pair: setting both bits at once changes nothing.
 #define SP_PAIR(clr, set) ((v & (clr)) && !(v & (set)) ? -1 : (v & (set)) && !(v & (clr)) ? 1 : 0)
-        if (SP_PAIR(0x0001, 0x0002) < 0) s &= ~ST_HALT;
+        if (SP_PAIR(0x0001, 0x0002) < 0) { s &= ~ST_HALT; rsp->imemDirty = 1; }
         if (SP_PAIR(0x0001, 0x0002) > 0) s |= ST_HALT;
         if (v & 0x0004) s &= ~ST_BROKE;
         if (SP_PAIR(0x0008, 0x0010) < 0) h64_mi_clear(sys, MI_INTR_SP);
@@ -637,6 +639,43 @@ static void loop_head(H64System *sys)
     rsp->loopDual = rsp->dualIssues;
 }
 
+// The RSP has just halted (break or SP_STATUS): end of task bookkeeping.
+static void on_halt(H64System *sys)
+{
+    H64Rsp *rsp = &sys->rsp;
+    rsp->cycleFrac = 0;
+    if (rsp->gfxMeasure)
+    {
+        rsp->gfxMeasure = 0;
+        H64_INFO("[gfxcost] rcp %llu verts %u tris %u commands %u", (unsigned long long)(rsp->clocks - rsp->gfxClocks0),
+                 rsp->gfxVerts, rsp->gfxTris, rsp->gfxCommands);
+    }
+    if (sys->options.hleAudioCheck) h64_hle_check_end(sys);
+    if (sys->rspTaskHook) sys->rspTaskHook(sys, 0);
+}
+
+int h64_rsp_interp_group(H64System *sys)
+{
+    H64Rsp *rsp = &sys->rsp;
+    u32 pc0 = rsp->pc & 0xFFC;
+    if (pc0 == rsp->loopPc && !rsp->delaySlot)
+        loop_head(sys);
+    rsp->cycleFrac -= 3 * (s32)h64_rsp_issue(sys);
+    // A taken branch back: its target may be a wait loop's head.
+    if (rsp->delaySlot && rsp->delayTarget <= pc0 && rsp->delayTarget != rsp->loopPc &&
+        rsp->delayTarget != rsp->loopRejectPc && !sys->options.rspNoLoopSkip)
+    {
+        rsp->loopPc = rsp->delayTarget;
+        rsp->loopValid = 0;
+    }
+    if (rsp->status & ST_HALT)
+    {
+        on_halt(sys);
+        return 1;
+    }
+    return 0;
+}
+
 void h64_rsp_advance(H64System *sys, u32 cpuCycles)
 {
     H64Rsp *rsp = &sys->rsp;
@@ -644,33 +683,66 @@ void h64_rsp_advance(H64System *sys, u32 cpuCycles)
     // 2 RCP cycles per 3 CPU cycles; a group of n RCP cycles costs 3n.
     rsp->cycleFrac += (s32)(cpuCycles * 2);
     rsp->loopValid = 0;   // the machine may have changed since the last catch-up
-    while (rsp->cycleFrac >= 3)
+    if (sys->rspJit && !sys->options.rspNoJit)
     {
-        u32 pc0 = rsp->pc & 0xFFC;
-        if (pc0 == rsp->loopPc && !rsp->delaySlot)
-            loop_head(sys);
-        rsp->cycleFrac -= 3 * (s32)h64_rsp_issue(sys);
-        // A taken branch back: its target may be a wait loop's head.
-        if (rsp->delaySlot && rsp->delayTarget <= pc0 && rsp->delayTarget != rsp->loopPc &&
-            rsp->delayTarget != rsp->loopRejectPc && !sys->options.rspNoLoopSkip)
+        h64_rsp_jit_advance(sys);
+        return;
+    }
+    while (rsp->cycleFrac >= 3)
+        if (h64_rsp_interp_group(sys)) return;
+}
+
+// ---- Recompiler support (h64_rsp_jit.cpp) ----
+void h64_rsp_decode_op(u32 word, H64RspOp *op) { rsp_decode(word, op); }
+
+void h64_rsp_exec_op(H64System *sys, u32 op, u32 pc) { execute(sys, op, pc); }
+
+// The timing of one issue group as h64_rsp_issue gives it, without running
+// anything: the same pipeline functions on a scratch H64Rsp. `taken`: the
+// group's branch (if any) is taken, to `target`. No SP_STATUS single step or
+// halt (the recompiler leaves the instructions that could set them to the
+// interpreter).
+u32 h64_rsp_sim_group(H64RspSim *s, u32 w0, u32 w1, int taken, u32 target, u32 *issued, u32 *stalls, u32 *dual)
+{
+    static H64Rsp sim;
+    H64Rsp *rsp = &sim;
+    RspGroup g;
+    H64RspOp o0, o1;
+    u64 st0;
+    memcpy(rsp->stage, s->stage, sizeof(rsp->stage));
+    rsp->singleIssue = s->singleIssue;
+    rsp->delaySlot = s->delaySlot;
+    rsp->delayTarget = s->delayTarget;
+    rsp->stalls = 0;
+    st0 = 0;
+    rsp_decode(w0, &o0);
+    memset(&g, 0, sizeof(g));
+    pipe_issue(&g, &o0);
+    rsp->branchTaken = (o0.flags & OPF_BRANCH) && taken;
+    if (rsp->branchTaken) rsp->nextPc = target & 0xFFF;
+    *issued = 1;
+    *dual = 0;
+    if (!rsp->singleIssue && !(o0.flags & OPF_BRANCH))
+    {
+        rsp_decode(w1, &o1);
+        if (can_dual_issue(&o0, &o1))
         {
-            rsp->loopPc = rsp->delayTarget;
-            rsp->loopValid = 0;
-        }
-        if (rsp->status & ST_HALT)
-        {
-            rsp->cycleFrac = 0;
-            if (rsp->gfxMeasure)
-            {
-                rsp->gfxMeasure = 0;
-                H64_INFO("[gfxcost] rcp %llu verts %u tris %u commands %u", (unsigned long long)(rsp->clocks - rsp->gfxClocks0),
-                         rsp->gfxVerts, rsp->gfxTris, rsp->gfxCommands);
-            }
-            if (sys->options.hleAudioCheck) h64_hle_check_end(sys);
-            if (sys->rspTaskHook) sys->rspTaskHook(sys, 0);
-            return;
+            *dual = 1;
+            pipe_branch_epilogue(rsp, &g);
+            pipe_issue(&g, &o1);
+            rsp->branchTaken = (o1.flags & OPF_BRANCH) && taken;
+            if (rsp->branchTaken) rsp->nextPc = target & 0xFFF;
+            *issued = 2;
         }
     }
+    pipe_end(rsp, &g);
+    pipe_branch_epilogue(rsp, &g);
+    memcpy(s->stage, rsp->stage, sizeof(rsp->stage));
+    s->singleIssue = rsp->singleIssue;
+    s->delaySlot = rsp->delaySlot;
+    s->delayTarget = rsp->delayTarget;
+    *stalls = (u32)(rsp->stalls - st0);
+    return g.clocks;
 }
 
 void h64_rsp_sync(H64System *sys)

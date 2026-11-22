@@ -1071,7 +1071,7 @@ void h64_jit_emit_runtime(H64System *sys)
         ppc_ld(c, 7, (s32)offsetof(H64Jit, runEnd), 8);
         ppc_cmpld(c, 0, 6, 7);
         out[n++] = ppc_bc_fwd(c, 12, 0, PPC_GT);           // bgt: the end of the run
-        ppc_rlwinm(c, 5, 3, 0, 20, 29);               // (pc & 0xFFC): entry * 4
+        ppc_rlwinm(c, 5, 3, 0, 30 - H64_JIT_IND_BITS, 29);   // entry * 4
         load_ptr(&g, 9, (s32)offsetof(H64Jit, indPc), 8);
         ppc_lwzx(c, 10, 9, 5);
         ppc_cmplw(c, 0, 10, 3);
@@ -1080,7 +1080,7 @@ void h64_jit_emit_runtime(H64System *sys)
 #if defined(H64_JIT_ABI_XBOX)
         ppc_lwzx(c, 10, 9, 5);
 #else
-        ppc_rlwinm(c, 5, 3, 1, 19, 28);               // entry * 8
+        ppc_rlwinm(c, 5, 3, 1, 29 - H64_JIT_IND_BITS, 28);   // entry * 8
         ppc_ldx(c, 10, 9, 5);
 #endif
         ppc_std(c, 6, (s32)offsetof(H64Jit, blockEndCycles), 8);

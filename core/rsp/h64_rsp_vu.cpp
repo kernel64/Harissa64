@@ -10,6 +10,7 @@
 
 #include <string.h>
 
+#include "../common/h64_endian.h"
 #include "../system/h64_system.h"
 
 typedef u16 Vec[8];
@@ -28,20 +29,20 @@ static void vset_byte(u16 *v, u32 i, u8 b)
     else v[i >> 1] = (u16)((v[i >> 1] & 0x00FF) | (b << 8));
 }
 
-// Element selector e (0..15) applied to vt.
-static void vsel(u16 *out, const u16 *in, u32 e)
+// vsel's sources as a table (the per-element tests cost more than the
+// operation itself on the console's in-order CPU).
+static const u8 s_sel[16][8] = {
+    { 0, 1, 2, 3, 4, 5, 6, 7 }, { 0, 1, 2, 3, 4, 5, 6, 7 }, { 0, 0, 2, 2, 4, 4, 6, 6 }, { 1, 1, 3, 3, 5, 5, 7, 7 },
+    { 0, 0, 0, 0, 4, 4, 4, 4 }, { 1, 1, 1, 1, 5, 5, 5, 5 }, { 2, 2, 2, 2, 6, 6, 6, 6 }, { 3, 3, 3, 3, 7, 7, 7, 7 },
+    { 0, 0, 0, 0, 0, 0, 0, 0 }, { 1, 1, 1, 1, 1, 1, 1, 1 }, { 2, 2, 2, 2, 2, 2, 2, 2 }, { 3, 3, 3, 3, 3, 3, 3, 3 },
+    { 4, 4, 4, 4, 4, 4, 4, 4 }, { 5, 5, 5, 5, 5, 5, 5, 5 }, { 6, 6, 6, 6, 6, 6, 6, 6 }, { 7, 7, 7, 7, 7, 7, 7, 7 },
+};
+
+// acc_saturate(slice 1, 0x8000, 0x7FFF) on accumulator parts held in locals.
+static u16 sat_mid(u16 hi, u16 mid)
 {
-    u32 n;
-    for (n = 0; n < 8; n++)
-    {
-        u32 src;
-        if (e < 2) src = n;
-        else if (e == 2) src = n & ~1u;
-        else if (e == 3) src = n | 1u;
-        else if (e < 8) src = (n & 4u) | (e - 4);
-        else src = e - 8;
-        out[n] = in[src];
-    }
+    if ((s16)hi < 0) return (hi != 0xFFFF || (s16)mid >= 0) ? (u16)0x8000 : mid;
+    return (hi != 0 || (s16)mid < 0) ? (u16)0x7FFF : mid;
 }
 
 static int flag(const u16 *f, u32 n) { return f[n] != 0; }
@@ -153,9 +154,78 @@ static void op_vector(H64Rsp *r, u32 op)
     u16 *vd = r->vr[vdn];
     Vec vs, vt, vte, res;
     u32 n;
-    memcpy(vs, r->vr[vsn], sizeof(Vec));
-    memcpy(vt, r->vr[vtn], sizeof(Vec));
-    vsel(vte, vt, e);
+    const u8 *sel = s_sel[e];
+    for (n = 0; n < 8; n++)
+    {
+        vs[n] = r->vr[vsn][n];
+        vt[n] = r->vr[vtn][n];
+    }
+    for (n = 0; n < 8; n++) vte[n] = vt[sel[n]];
+
+    // The operations libdragon's mixer and rdpq use most, with the
+    // accumulator in locals (no store then load of the same element):
+    // same results as the general cases below.
+    switch (op & 0x3F)
+    {
+    case 0x00:   // VMULF
+        for (n = 0; n < 8; n++)
+        {
+            u64 acc = (u64)((s64)(s16)vs[n] * (s64)(s16)vte[n] * 2 + 0x8000);
+            u16 hi = (u16)(acc >> 32), mid = (u16)(acc >> 16);
+            r->acch[n] = hi;
+            r->accm[n] = mid;
+            r->accl[n] = (u16)acc;
+            res[n] = sat_mid(hi, mid);
+        }
+        for (n = 0; n < 8; n++) vd[n] = res[n];
+        return;
+    case 0x04:   // VMUDL
+        for (n = 0; n < 8; n++)
+        {
+            u16 lo = (u16)(((u32)vs[n] * (u32)vte[n]) >> 16);
+            r->acch[n] = 0;
+            r->accm[n] = 0;
+            r->accl[n] = lo;
+            res[n] = lo;
+        }
+        for (n = 0; n < 8; n++) vd[n] = res[n];
+        return;
+    case 0x08:   // VMACF
+        for (n = 0; n < 8; n++)
+        {
+            u64 acc = (u64)r->acch[n] << 32 | (u64)r->accm[n] << 16 | r->accl[n];
+            u16 hi, mid;
+            acc += (u64)((s64)(s16)vs[n] * (s64)(s16)vte[n] * 2);
+            hi = (u16)(acc >> 32);
+            mid = (u16)(acc >> 16);
+            r->acch[n] = hi;
+            r->accm[n] = mid;
+            r->accl[n] = (u16)acc;
+            res[n] = sat_mid(hi, mid);
+        }
+        for (n = 0; n < 8; n++) vd[n] = res[n];
+        return;
+    case 0x14:   // VADDC
+        for (n = 0; n < 8; n++)
+        {
+            u32 result = (u32)vs[n] + vte[n];
+            res[n] = (u16)result;
+            r->accl[n] = (u16)result;
+            r->vcol[n] = (u16)((result >> 16) ? 0xFFFF : 0);
+            r->vcoh[n] = 0;
+        }
+        for (n = 0; n < 8; n++) vd[n] = res[n];
+        return;
+    case 0x28: case 0x2A: case 0x2C:   // VAND, VOR, VXOR
+        for (n = 0; n < 8; n++)
+        {
+            u16 v = (op & 0x3F) == 0x28 ? (u16)(vs[n] & vte[n]) : (op & 0x3F) == 0x2A ? (u16)(vs[n] | vte[n]) : (u16)(vs[n] ^ vte[n]);
+            res[n] = v;
+            r->accl[n] = v;
+        }
+        for (n = 0; n < 8; n++) vd[n] = res[n];
+        return;
+    }
 
     switch (op & 0x3F)
     {
@@ -552,6 +622,14 @@ void h64_rsp_lwc2(H64System *sys, u32 op)
     {
         u32 end;
         address = base + imm * 16;
+        if (e == 0 && !(address & 15))
+        {
+            // A whole register from an aligned quadword (the usual case).
+            const u8 *src = sys->spMem + (address & 0xFF0);
+            u32 k;
+            for (k = 0; k < 8; k++) vt[k] = h64_load_be16(src + 2 * k);
+            return;
+        }
         end = 16 + e - (address & 15);
         if (end > 16) end = 16;
         for (offset = e; offset < end; offset++) vset_byte(vt, offset, dm_r(sys, address++));
@@ -639,6 +717,14 @@ void h64_rsp_swc2(H64System *sys, u32 op)
     {
         u32 size = 1u << ((op >> 11) & 31);
         address = base + imm * size;
+        if (!(e & 1) && e + size <= 16 && (address & 0xFFF) + size <= 0x1000)
+        {
+            // Whole elements, not wrapping around DMEM.
+            u8 *dst = sys->spMem + (address & 0xFFF);
+            u32 k;
+            for (k = 0; k < size; k += 2) { dst[k] = (u8)(vt[(e + k) >> 1] >> 8); dst[k + 1] = (u8)vt[(e + k) >> 1]; }
+            return;
+        }
         for (offset = e; offset < e + size; offset++) dm_w(sys, address++, vbyte(vt, offset));
         return;
     }
@@ -646,6 +732,13 @@ void h64_rsp_swc2(H64System *sys, u32 op)
     {
         u32 end;
         address = base + imm * 16;
+        if (e == 0 && !(address & 15))
+        {
+            u8 *dst = sys->spMem + (address & 0xFF0);
+            u32 k;
+            for (k = 0; k < 8; k++) h64_store_be16(dst + 2 * k, vt[k]);
+            return;
+        }
         end = e + (16 - (address & 15));
         for (offset = e; offset < end; offset++) dm_w(sys, address++, vbyte(vt, offset));
         return;
