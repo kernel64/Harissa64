@@ -2544,7 +2544,8 @@ static void bg_copy(H64Gfx *g, u32 addr)
 // G_BG_1CYC's bands for frame lines [frameY, frameY + frameH) (10.2), the
 // picture not wrapping vertically in between (see bg_1cyc).
 static void bg_1cyc_part(H64Gfx *g, u32 ptr, u32 fmt, u32 siz, u32 pal, u32 bpp, u32 tmemBytes, s32 imageX, s32 imageW,
-                         s32 strideW, s32 imageY, s32 imageH, s32 frameX, s32 frameW, s32 frameY, s32 frameH, s32 scaleW, s32 scaleH)
+                         s32 strideW, s32 imageY, s32 imageH, s32 frameX, s32 frameW, s32 frameY, s32 frameH, s32 scaleW, s32 scaleH,
+                         int flipS)
 {
     s32 xa, xw;
     for (xa = 0; xa < frameW; xa += xw)
@@ -2591,6 +2592,14 @@ static void bg_1cyc_part(H64Gfx *g, u32 ptr, u32 fmt, u32 siz, u32 pal, u32 bpp,
             if (rows < 1) break;
             xl = xh + (u32)xw;
             yl = yt + (u32)(yh - ya);
+            if (flipS)
+            {
+                // Mirrored (G_BG_FLAG_FLIPS): the same piece of the picture,
+                // placed where it lands once the frame is mirrored, drawn
+                // from its last pixel's texel with a negative step.
+                xh = (u32)(frameX + frameW - xa - xw);
+                xl = xh + (u32)xw;
+            }
             if (siz == 0)
             {
                 // A 4-bit picture goes to TMEM as an 8-bit one half as wide
@@ -2617,6 +2626,10 @@ static void bg_1cyc_part(H64Gfx *g, u32 ptr, u32 fmt, u32 siz, u32 pal, u32 bpp,
                      ((u32)(sx0 + texW - 1) << 14) | ((u32)(ty0 + rows - 1) << 2));                          // SETTILESIZE 0
             // TEXRECT (1-cycle: exclusive lower-right corner), s/t in 10.5, steps in 5.10.
             w[0] = ((u64)(0xE4000000u | ((xl & 0xFFF) << 12) | (yl & 0xFFF)) << 32) | (((xh & 0xFFF) << 12) | (yt & 0xFFF));
+            if (flipS)
+                w[1] = ((u64)((((u32)(sa + (xw - 4) * scaleW / 128) & 0xFFFF) << 16) | ((u32)ta & 0xFFFF)) << 32) |
+                       (((u32)(-scaleW) & 0xFFFF) << 16) | ((u32)scaleH & 0xFFFF);
+            else
             w[1] = ((u64)((((u32)sa & 0xFFFF) << 16) | ((u32)ta & 0xFFFF)) << 32) |
                    (((u32)scaleW & 0xFFFF) << 16) | ((u32)scaleH & 0xFFFF);
             out_rdp(g, w, 2);
@@ -2650,7 +2663,10 @@ static void bg_1cyc(H64Gfx *g, u32 addr)
     // screens: their tasks ran on the LLE RSP) only for the S2DEX 1.x
     // profile games so far.
     int siz4 = siz == 0 && g->sys->options.gfxS2dex1 && !(imageW & 1);
-    if (flip || (siz != 1 && siz != 2 && !siz4) || cycle > 1 || imageW <= 0 || imageH <= 0 || scaleW <= 0 || scaleH <= 0)
+    // Mirrored left to right (G_BG_FLAG_FLIPS: Kirby 64's mini-games and
+    // their character select), also under the S2DEX 1.x profile only.
+    int flipS = flip == 1 && g->sys->options.gfxS2dex1;
+    if ((flip && !flipS) || (siz != 1 && siz != 2 && !siz4) || cycle > 1 || imageW <= 0 || imageH <= 0 || scaleW <= 0 || scaleH <= 0)
     {
         H64_DEBUG("[gfx] G_BG_1CYC left to the LLE RSP: image %dx%d at %d,%d (10.5), frame %d,%d %dx%d (10.2), fmt %u siz %u "
                   "pal %u flip %u scale %04X %04X cycle %u", imageW, imageH, imageX, imageY, frameX, frameY, frameW, frameH,
@@ -2683,7 +2699,7 @@ static void bg_1cyc(H64Gfx *g, u32 addr)
             if (partH <= 0) partH = 4;
             if (partH > frameH) partH = frameH;
         }
-        bg_1cyc_part(g, ptr, fmt, siz, pal, bpp, tmemBytes, imageX, imageW, strideW, imageY, imageH, frameX, frameW, frameY, partH, scaleW, scaleH);
+        bg_1cyc_part(g, ptr, fmt, siz, pal, bpp, tmemBytes, imageX, imageW, strideW, imageY, imageH, frameX, frameW, frameY, partH, scaleW, scaleH, flipS);
         if (g->abort || partH >= frameH) break;
         imageY = (imageY + (s32)(((s64)partH * scaleH) / 128)) % (imageH * 32);
         frameY += partH;

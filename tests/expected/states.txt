@@ -21,6 +21,8 @@ iss64_user2|render=C95F8658 cpu=DE13674D ram=A40EA07A
 ki_user1|render=3198726F cpu=7EEF85A3 ram=34BD60A9
 kirby_ability|render=60E62F68 cpu=73AFF9E9 ram=D5E8AFC6
 kirby_file|render=518EEF09 cpu=7C6C1792 ram=24980A38
+kirby_minigame|render=10FF50C3 cpu=FF948315 ram=0C49725A
+kirby_select|render=B7F5E8B4 cpu=49FCD733 ram=CB0603B1
 kirby_stage|render=D38A841F cpu=D20002F4 ram=976C330E
 lego_race|render=2F8C7847 cpu=C422CF5C ram=82D950A7
 lego_user1|render=7CCAB9E9 cpu=2A35A32D ram=43B8DC48
