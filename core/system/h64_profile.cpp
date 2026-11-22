@@ -81,6 +81,12 @@ static const GameProfile s_profiles[] = {
     // later. The old frames copied back over them drew both black (and cost
     // ~117 ms a frame on the console).
     { "NFD", "Flying Dragon", H64_GP_COPY_BACK_SAME_WIDTH },
+    // As Rogue Squadron: the storm sky and rain of a fight are textures loaded
+    // from memory where the intro and menus drew their larger frames. Those
+    // old frames copied back over them drew grey rectangles over the whole
+    // picture until a state load dropped them (the user's report; console
+    // from boot, attract fight: fixed).
+    { "NKI", "Killer Instinct Gold", H64_GP_COPY_BACK_SAME_WIDTH },
     // Never sets the texture conversion (F3DEX2 2.08): its textures were
     // read as YUV, a grey picture.
     { "NXO", "Cruis'n Exotica", H64_GP_OTHERMODE_INIT },
