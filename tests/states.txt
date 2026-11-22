@@ -53,3 +53,4 @@ ki_user1|Killer Instinct Gold (U) (V1.2).zip|ki_user1.h64s|120|
 rs_issue31|Star Wars - Rogue Squadron (U) (M3).zip|rs_issue31.h64s|120|
 kirby_minigame|Kirby 64 - The Crystal Shards (U).zip|kirby_mg1.h64s|120|
 kirby_select|Kirby 64 - The Crystal Shards (U).zip|kirby_mg2.h64s|120|
+ssf2t_fight1|SSF2T 64.z64|ssf2t_fight1.h64s|120|

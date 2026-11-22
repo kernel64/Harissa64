@@ -1437,6 +1437,7 @@ static int RunGame(IDirect3DDevice9 *dev, Config *c, const char *romPath)
     free(data);
     if (!sys) { MessageScreen(dev, Tr(T_NOT_N64), rom, D3DCOLOR_XRGB(240, 60, 60)); return RG_BROWSER; }
     sys->options.hleGfx = c->hle;
+    sys->options.rspNoLoopSkip = !c->rspLoopSkip;
     sys->options.gfxTiming = c->gfxTiming;
     sys->options.strictCpu = c->strict;
     // Per-game settings (core/system/h64_profile.cpp); the ini may still force late parse.
@@ -1873,6 +1874,17 @@ static int RunGame(IDirect3DDevice9 *dev, Config *c, const char *romPath)
                          js ? (unsigned long long)(js->invalidations - jitInval) : 0ull,
                          js ? (unsigned long long)(js->flushes - jitFlush) : 0ull,
                          js ? (unsigned long long)((js->helperCalls - jitHelper) / framesSincePerf) : 0ull);
+                {
+                    // LLE RSP: instructions run and wait-loop instructions skipped per frame.
+                    static u64 rspInsPrev, rspSkipPrev;
+                    u64 skip = sys->rsp.loopSkipped - rspSkipPrev, ran = sys->rsp.instructions - rspInsPrev - skip;
+                    rspInsPrev = sys->rsp.instructions;
+                    rspSkipPrev = sys->rsp.loopSkipped;
+                    if (ran)
+                        H64_INFO("[rsp] per frame: %llu instructions run, %llu skipped in wait loops, %.0f ns each (rsp lle time / run)",
+                                 (unsigned long long)(ran / framesSincePerf), (unsigned long long)(skip / framesSincePerf),
+                                 rsp * 1e6 * framesSincePerf / (double)ran);
+                }
                 if (js)
                 {
                     u64 ins = sys->cpu.instructions - insnsPrev, idle = js->idleSkipped - jitIdle;

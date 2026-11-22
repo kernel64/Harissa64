@@ -189,12 +189,14 @@ static void run_commands_async(H64System *sys)
         }
     }
     if (b->words.empty()) return;
+    sys->dpcRuns++;
     if (!sync && !b->snap) b->snap = (u8 *)h64_big_alloc(H64_RDRAM_SIZE);
     if (sync || !b->snap)
     {
         u64 t0 = h64_prof_now(sys);
         h64_hle_async_wait(sys);
         sys->prof[H64_PROF_WAIT_DPC] += h64_prof_now(sys) - t0;
+        sys->dpcSyncRuns++;
         run_batch(sys, b->words);
         return;
     }

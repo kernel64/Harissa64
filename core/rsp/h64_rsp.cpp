@@ -40,6 +40,8 @@ static void dmem_w32u(H64System *sys, u32 a, u32 v) { dmem_w16u(sys, a, v >> 16)
 #define OPF_VECTOR 0x08u
 #define OPF_VNOP   0x10u   // dual issue conflicts with VNOP
 #define OPF_BYPASS 0x20u   // the result is forwarded: no stall for its readers
+#define OPF_PURE   0x40u   // changes nothing but scalar registers and the pc, and reads nothing that
+                           // changes while the rest of the machine waits (wait-loop skipping)
 
 static void rsp_decode(u32 i, H64RspOp *o)
 {
@@ -55,25 +57,28 @@ static void rsp_decode(u32 i, H64RspOp *o)
     switch (i >> 26)
     {
     case 0x00:   // SPECIAL
-        if (f == 0x00 || f == 0x02 || f == 0x03) { RDEFB(rd); RUSE(rt); }
-        else if (f == 0x04 || f == 0x06 || f == 0x07) { RDEFB(rd); RUSE(rt); RUSE(rs); }
-        else if (f == 0x08) { RUSE(rs); FL(OPF_BRANCH); }
-        else if (f == 0x09) { RDEFB(rd); RUSE(rs); FL(OPF_BRANCH); }
+        if (f == 0x00 || f == 0x02 || f == 0x03) { RDEFB(rd); RUSE(rt); FL(OPF_PURE); }
+        else if (f == 0x04 || f == 0x06 || f == 0x07) { RDEFB(rd); RUSE(rt); RUSE(rs); FL(OPF_PURE); }
+        else if (f == 0x08) { RUSE(rs); FL(OPF_BRANCH | OPF_PURE); }
+        else if (f == 0x09) { RDEFB(rd); RUSE(rs); FL(OPF_BRANCH | OPF_PURE); }
         else if (f == 0x0D) FL(OPF_BRANCH);
-        else if ((f >= 0x20 && f <= 0x27) || f == 0x2A || f == 0x2B) { RDEFB(rd); RUSE(rs); RUSE(rt); }
+        else if ((f >= 0x20 && f <= 0x27) || f == 0x2A || f == 0x2B) { RDEFB(rd); RUSE(rs); RUSE(rt); FL(OPF_PURE); }
         break;
     case 0x01:   // REGIMM
-        if (rt == 0x00 || rt == 0x01) { RUSE(rs); FL(OPF_BRANCH); }
-        else if (rt == 0x10 || rt == 0x11) { RDEFB(31); RUSE(rs); FL(OPF_BRANCH); }
+        if (rt == 0x00 || rt == 0x01) { RUSE(rs); FL(OPF_BRANCH | OPF_PURE); }
+        else if (rt == 0x10 || rt == 0x11) { RDEFB(31); RUSE(rs); FL(OPF_BRANCH | OPF_PURE); }
         break;
-    case 0x02: FL(OPF_BRANCH); break;
-    case 0x03: RDEFB(31); FL(OPF_BRANCH); break;
-    case 0x04: case 0x05: RUSE(rs); RUSE(rt); FL(OPF_BRANCH); break;
-    case 0x06: case 0x07: RUSE(rs); FL(OPF_BRANCH); break;
-    case 0x08: case 0x09: case 0x0A: case 0x0B: case 0x0C: case 0x0D: case 0x0E: RDEFB(rt); RUSE(rs); break;
-    case 0x0F: RDEFB(rt); break;
+    case 0x02: FL(OPF_BRANCH | OPF_PURE); break;
+    case 0x03: RDEFB(31); FL(OPF_BRANCH | OPF_PURE); break;
+    case 0x04: case 0x05: RUSE(rs); RUSE(rt); FL(OPF_BRANCH | OPF_PURE); break;
+    case 0x06: case 0x07: RUSE(rs); FL(OPF_BRANCH | OPF_PURE); break;
+    case 0x08: case 0x09: case 0x0A: case 0x0B: case 0x0C: case 0x0D: case 0x0E: RDEFB(rt); RUSE(rs); FL(OPF_PURE); break;
+    case 0x0F: RDEFB(rt); FL(OPF_PURE); break;
     case 0x10:   // COP0
-        if (rs == 0x00) { RDEF(rt); FL(OPF_LOAD | OPF_STORE); }
+        // MFC0: the SP and DPC registers hold still while the RSP catches up
+        // (DMAs end and the RDP runs at scheduler events or CPU writes),
+        // except the semaphore, which a read sets.
+        if (rs == 0x00) { RDEF(rt); FL(OPF_LOAD | OPF_STORE); if (rd != 7) FL(OPF_PURE); }
         else if (rs == 0x04) { RUSE(rt); FL(OPF_LOAD | OPF_STORE); }
         break;
     case 0x12:   // COP2
@@ -104,7 +109,7 @@ static void rsp_decode(u32 i, H64RspOp *o)
         else if (f >= 0x30 && f <= 0x36) { VDEF(vd); o->vfake |= 1u << vs; VUSE(vt); }
         else if (f == 0x37) { o->vfake |= 1u << vd; FL(OPF_VNOP); }   // VNOP
         break;
-    case 0x20: case 0x21: case 0x23: case 0x24: case 0x25: case 0x27: RDEF(rt); RUSE(rs); FL(OPF_LOAD); break;
+    case 0x20: case 0x21: case 0x23: case 0x24: case 0x25: case 0x27: RDEF(rt); RUSE(rs); FL(OPF_LOAD | OPF_PURE); break;
     case 0x28: case 0x29: case 0x2B: RUSE(rt); RUSE(rs); FL(OPF_STORE); break;
     case 0x32:   // LWC2
         if (rd <= 0x09) { VDEF(vt); RUSE(rs); FL(OPF_LOAD); }
@@ -557,6 +562,7 @@ u32 h64_rsp_issue(H64System *sys)
     const H64RspOp *op0 = rsp_op(sys, pc0, w0);
     memset(&g, 0, sizeof(g));
     pipe_issue(&g, op0);
+    rsp->loopImpure |= ~op0->flags & OPF_PURE;
     exec_next(sys, w0);
     if (!rsp->singleIssue && !(op0->flags & OPF_BRANCH) && !(rsp->status & (ST_SSTEP | ST_HALT)))
     {
@@ -567,6 +573,7 @@ u32 h64_rsp_issue(H64System *sys)
             rsp->dualIssues++;
             pipe_branch_epilogue(rsp, &g);
             pipe_issue(&g, op1);
+            rsp->loopImpure |= ~op1->flags & OPF_PURE;
             exec_next(sys, w1);
         }
     }
@@ -578,15 +585,78 @@ u32 h64_rsp_issue(H64System *sys)
     return g.clocks;
 }
 
+// Wait loops. While the RSP catches up with the CPU (h64_rsp_sync), the rest
+// of the machine holds still: SP DMAs end, the RDP runs and the CPU writes
+// only at scheduler events or CPU instructions, which come after. A loop
+// that changes nothing but scalar registers (OPF_PURE: no store, no vector
+// unit, no MTC0, no semaphore read) and reaches its head again in the same
+// state during one catch-up (a DMA may end between two: the snapshot is
+// dropped at each h64_rsp_advance) repeats until the RSP has caught up:
+// libdragon's rspq
+// polls SP_STATUS for the end of each DMA (21 % of SSF2T 64's RSP
+// instructions). Its remaining whole iterations are counted at once, with
+// the same cycles, counters and pipeline state as running them.
+static void loop_head(H64System *sys)
+{
+    H64Rsp *rsp = &sys->rsp;
+    if (rsp->loopValid && rsp->loopImpure)
+    {
+        rsp->loopRejectPc = rsp->loopPc;   // a working loop: stop watching it
+        rsp->loopPc = 0xFFFFFFFFu;
+        rsp->loopValid = 0;
+        return;
+    }
+    if (rsp->loopValid && rsp->loopSingleIssue == rsp->singleIssue && rsp->loopDelayTarget == rsp->delayTarget &&
+        !memcmp(rsp->loopR, rsp->r, sizeof(rsp->r)) && !memcmp(rsp->loopStage, rsp->stage, sizeof(rsp->stage)))
+    {
+        u64 c = rsp->clocks - rsp->loopClocks;
+        if (c && rsp->cycleFrac >= 3)
+        {
+            u64 k = (u64)(rsp->cycleFrac - 3) / (3 * c);
+            if (k)
+            {
+                u64 n = k * (rsp->instructions - rsp->loopInsns);
+                rsp->stalls += k * (rsp->stalls - rsp->loopStalls);
+                rsp->dualIssues += k * (rsp->dualIssues - rsp->loopDual);
+                rsp->instructions += n;
+                rsp->clocks += k * c;
+                rsp->cycleFrac -= (s32)(3 * k * c);
+                rsp->loopSkipped += n;
+            }
+        }
+    }
+    rsp->loopValid = 1;
+    rsp->loopImpure = 0;
+    memcpy(rsp->loopR, rsp->r, sizeof(rsp->r));
+    memcpy(rsp->loopStage, rsp->stage, sizeof(rsp->stage));
+    rsp->loopSingleIssue = rsp->singleIssue;
+    rsp->loopDelayTarget = rsp->delayTarget;
+    rsp->loopClocks = rsp->clocks;
+    rsp->loopInsns = rsp->instructions;
+    rsp->loopStalls = rsp->stalls;
+    rsp->loopDual = rsp->dualIssues;
+}
+
 void h64_rsp_advance(H64System *sys, u32 cpuCycles)
 {
     H64Rsp *rsp = &sys->rsp;
     if ((rsp->status & ST_HALT) || rsp->hleBusy) return;
     // 2 RCP cycles per 3 CPU cycles; a group of n RCP cycles costs 3n.
     rsp->cycleFrac += (s32)(cpuCycles * 2);
+    rsp->loopValid = 0;   // the machine may have changed since the last catch-up
     while (rsp->cycleFrac >= 3)
     {
+        u32 pc0 = rsp->pc & 0xFFC;
+        if (pc0 == rsp->loopPc && !rsp->delaySlot)
+            loop_head(sys);
         rsp->cycleFrac -= 3 * (s32)h64_rsp_issue(sys);
+        // A taken branch back: its target may be a wait loop's head.
+        if (rsp->delaySlot && rsp->delayTarget <= pc0 && rsp->delayTarget != rsp->loopPc &&
+            rsp->delayTarget != rsp->loopRejectPc && !sys->options.rspNoLoopSkip)
+        {
+            rsp->loopPc = rsp->delayTarget;
+            rsp->loopValid = 0;
+        }
         if (rsp->status & ST_HALT)
         {
             rsp->cycleFrac = 0;

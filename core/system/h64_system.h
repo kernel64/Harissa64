@@ -87,6 +87,7 @@ enum
 struct H64Options
 {
     int hleBoot;        // 1: skip IPL3 and set up its results directly
+    int rspNoLoopSkip;  // 1: the LLE RSP runs its wait loops instruction by instruction (A/B checks)
     int emux;           // 1: answer the EMUX emulator-extension COP0 instructions
                         //    (XDETECT/XLOG/XIOCTL, used by n64-systemtest); 0: NOPs
     int noRdpDraw;      // 1: RDP commands are accepted (syncs, interrupts) but nothing is drawn;
@@ -199,6 +200,7 @@ struct H64System
     u64 dpCommand[22];   // RDP command being assembled
     u32 dpPendingWords;
     u64 dpCommands;      // statistics: RDP commands executed
+    u64 dpcRuns, dpcSyncRuns; // statistics: DPC_END/unfreeze runs with commands, and those run at once (not deferred)
     struct H64DpcAsync *dpcAsync;   // RDP commands sent through DPC_END, run on the graphics worker (h64_rdp.cpp)
     H64Jit *jit;         // dynamic recompiler (NULL: interpreter)
     struct hle_t *hle;   // RSP task HLE state (allocated at creation)

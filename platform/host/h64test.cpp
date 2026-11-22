@@ -597,7 +597,7 @@ static int run_rom(const char *path, int argc, char **argv, int first)
     int useJit = 0, lockstep = 0, noRdp = 0, hleAudio = 0, hleGfx = 0, nullRenderer = 0;
     u32 asyncCycles = 0;
     u32 traceFrames = 0, traceStep = 0;
-    int jitOps = 0, noJitFpu = 0, cpi = 1, cpiGiven = 0, noLink = 0, noRegCache = 0, noFpCache = 0, fastFpu = 0, fullExits = 0, noSuper = 0, noStatusFast = 0;
+    int jitOps = 0, noJitFpu = 0, cpi = 1, cpiGiven = 0, noLink = 0, noRegCache = 0, noFpCache = 0, fastFpu = 0, fullExits = 0, noSuper = 0, noRspLoopSkip = 0, noStatusFast = 0;
     H64System *ref = 0;
     int i, frames = 600, dillon = 0, info = 0, state = 0, result = 0;
     double seconds = 0;
@@ -732,6 +732,7 @@ static int run_rom(const char *path, int argc, char **argv, int first)
         else if (!strcmp(argv[i], "--full-exits")) fullExits = 1;
         else if (!strcmp(argv[i], "--no-status-fast")) noStatusFast = 1;
         else if (!strcmp(argv[i], "--no-superblocks")) noSuper = 1;
+        else if (!strcmp(argv[i], "--no-rsp-loop-skip")) noRspLoopSkip = 1;
         else if (!strcmp(argv[i], "--cpi") && i + 1 < argc) { cpi = atoi(argv[++i]); cpiGiven = 1; }
         else if (!strcmp(argv[i], "--trace-frames") && i + 1 < argc) traceFrames = (u32)atoi(argv[++i]);
         else if (!strcmp(argv[i], "--trace-step") && i + 1 < argc) traceStep = (u32)atoi(argv[++i]);
@@ -893,6 +894,7 @@ static int run_rom(const char *path, int argc, char **argv, int first)
     sys->padMask = padCount >= 1 && padCount <= 4 ? (1u << padCount) - 1u : 1u;   // --pads N: ports 1..N plugged in
     sys->options.gfxTiming = gfxTiming;
     sys->options.hleGfx = hleGfx;
+    sys->options.rspNoLoopSkip = noRspLoopSkip;
     if (asyncCycles)
     {
         sys->asyncStart = async_start;
@@ -1067,6 +1069,8 @@ static int run_rom(const char *path, int argc, char **argv, int first)
     printf("[run] %u frames, %.2f emulated s, %llu instructions, %u RSP tasks (%u HLE), %llu RSP instructions, %llu RDP commands\n",
            sys->vi.frames, (double)sys->cpu.cycles / 93750000.0, (unsigned long long)sys->cpu.instructions,
            sys->rsp.tasks, sys->rsp.hleTasks, (unsigned long long)sys->rsp.instructions, (unsigned long long)sys->dpCommands);
+    if (sys->rsp.loopSkipped) printf("[run] RSP wait loops: %llu instructions skipped\n", (unsigned long long)sys->rsp.loopSkipped);
+    if (sys->dpcRuns) printf("[run] DPC runs %llu (%llu at once)\n", (unsigned long long)sys->dpcRuns, (unsigned long long)sys->dpcSyncRuns);
     {
         u32 ch, rh;
         h64_system_state_hash(sys, &ch, &rh);

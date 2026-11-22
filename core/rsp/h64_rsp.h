@@ -92,6 +92,16 @@ struct H64Rsp
     int gfxMeasure;            // --gfx-cost-log: this LLE graphics task's HLE counts below
     u64 gfxClocks0;
     u32 gfxVerts, gfxTris, gfxCommands;
+    // Wait loops (not state): the loop head last branched back to, and the
+    // machine state at its last visit (h64_rsp_advance).
+    u32 loopPc, loopRejectPc;
+    int loopValid, loopImpure;
+    u32 loopR[32];
+    H64RspStage loopStage[3];
+    int loopSingleIssue;
+    u32 loopDelayTarget;
+    u64 loopClocks, loopInsns, loopStalls, loopDual;
+    u64 loopSkipped;           // instructions skipped (statistics)
 };
 
 // Decoded instructions, one per IMEM word (checked against the word; not
