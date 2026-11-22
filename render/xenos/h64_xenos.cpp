@@ -154,6 +154,12 @@ struct Xenos
     // drawn by a later job (another snapshot); the range not yet used.
     u8 *ramShadow;
     u32 ramCopyLo, ramCopyHi, ramCopyGen;
+    // The same for the depth image: the range the copies wrote that the EDRAM
+    // depth has not taken yet (depth_from_ram), and the textures that carry it.
+    u32 zCopyLo, zCopyHi;
+    IDirect3DTexture9 *zUp[2];
+    int zUpNext;
+    IDirect3DPixelShader9 *psDepthUp;
     u32 freshGen, freshUsed;   // profile gfxCimgFromRdram: the job (loadRamGen) and its st->cimgFresh entries done
     int cpuFbNext;
 
@@ -522,6 +528,12 @@ static const char s_psMixSource[] =
 static const char s_psCopySource[] =
     "sampler t0 : register(s0);\n"
     "float4 main(float4 col : COLOR0, float4 tc : TEXCOORD0) : COLOR { return tex2D(t0, tc.xy); }\n";
+
+// Writes a depth image decoded on the CPU (R32F) into the EDRAM depth.
+static const char s_psDepthUpSource[] =
+    "sampler t0 : register(s0);\n"
+    "struct PSOUT { float4 c : COLOR; float d : DEPTH; };\n"
+    "PSOUT main(float4 col : COLOR0, float4 tc : TEXCOORD0) { PSOUT o; float d = tex2D(t0, tc.xy).r; o.c = float4(d, frac(d * 16.0), 0.0, 1.0); o.d = d; return o; }\n";
 
 // Edge smoothing at display time, in place of the VI's anti-aliasing filter
 // (all three games run the VI in "AA and resample" mode, which blends the
@@ -2982,6 +2994,113 @@ static void set_blend(Xenos *x, int lastCycle)
         x->dev->SetRenderState(D3DRS_ALPHABLENDENABLE, FALSE);
 }
 
+// Profile gfxRdramCopy: Resident Evil 2 copies its background's depth into
+// the depth image with copy-mode rectangles (rdram_copy_rect), then draws
+// its characters with the depth test against it. Clearing the EDRAM depth
+// instead put Leon and the zombies in front of the cars. When a primitive
+// tests or updates a depth image the copies wrote, that image is decoded
+// (14-bit floating-point z, as the RDP's z_decompress, into the 0..1 range
+// the vertices use: z / 32767 with z the 15-bit screen depth) and written
+// into the EDRAM depth by a quad whose shader outputs DEPTH.
+static void depth_from_ram(Xenos *x, int hasDepth)
+{
+    static float s_zTable[16384];
+    static int s_zTableInit = 0;
+    const H64RdpState *st = x->st;
+    u32 addr = st->depthAddr & 0xFFFFFF, wdt = st->colorWidth, h, bytes, y, xx, lo, hi;
+    const u8 *mem;
+    IDirect3DTexture9 *tex;
+    D3DLOCKED_RECT lr;
+    XVtx q[4];
+    float c[4];
+    int i;
+    if (!hasDepth || !(st->depthBlendFlags & (DB_DEPTH_TEST | DB_DEPTH_UPDATE)) || x->debug == 10) return;
+    if (x->zCopyHi <= x->zCopyLo || !x->psDepthUp || addr == x->edramDepthAddr) return;
+    if (wdt == 0 || wdt > 640) return;
+    h = fb_height(x, wdt);
+    if (h > 480) h = 480;
+    bytes = wdt * h * 2;
+    if (x->zCopyLo >= addr + bytes || x->zCopyHi <= addr || !x->ramShadow) return;   // the copies wrote elsewhere
+    lo = x->zCopyLo;
+    hi = x->zCopyHi;
+    x->zCopyLo = x->zCopyHi = 0;
+    if (!s_zTableInit)
+    {
+        for (i = 0; i < 16384; i++)
+        {
+            s32 e = i >> 11, m = i & 0x7FF, sh = 6 - e > 0 ? 6 - e : 0;
+            s32 z18 = (m << sh) + (0x40000 - (0x40000 >> e));
+            float d = (float)z18 / (8.0f * 32767.0f);
+            s_zTable[i] = d > 1.0f ? 1.0f : d;
+        }
+        s_zTableInit = 1;
+    }
+    for (i = 0; i < 2; i++)
+        if (!x->zUp[i] && FAILED(x->dev->CreateTexture(640, 480, 1, 0, D3DFMT_LIN_R32F, D3DPOOL_DEFAULT, &x->zUp[i], NULL)))
+        {
+            x->zUp[i] = NULL;
+            return;
+        }
+    tex = x->zUp[x->zUpNext];
+    x->zUpNext ^= 1;
+    // The copies may have run in an earlier job, whose snapshot this job's
+    // does not include (a job's snapshot holds only its texture loads): what
+    // they wrote comes from the shadow, the rest from memory.
+    mem = st->loadRam ? (const u8 *)st->loadRam : x->sys->rdram;
+    flush_batch(x);
+    tex->BlockUntilNotBusy();
+    if (FAILED(tex->LockRect(0, &lr, NULL, 0))) return;
+    for (y = 0; y < h; y++)
+    {
+        float *row = (float *)((u8 *)lr.pBits + y * lr.Pitch);
+        u32 a = addr + y * wdt * 2;
+        if (a + wdt * 2 > H64_RDRAM_SIZE) { for (xx = 0; xx < wdt; xx++) row[xx] = 1.0f; continue; }
+        for (xx = 0; xx < wdt; xx++)
+        {
+            u32 b = a + xx * 2;
+            row[xx] = s_zTable[h64_load_be16((b >= lo && b < hi ? x->ramShadow : mem) + b) >> 2];
+        }
+    }
+    tex->UnlockRect(0);
+    // The image's wdt x h pixels over the whole N64 target (the viewport
+    // scales it to rtW x rtH, as draw_fullscreen).
+    c[0] = 2.0f / RT_WIDTH; c[1] = -2.0f / RT_HEIGHT; c[2] = 0; c[3] = 0;
+    for (i = 0; i < 4; i++)
+    {
+        q[i].x = (i & 1) ? (float)RT_WIDTH : 0.0f;
+        q[i].y = (i & 2) ? (float)RT_HEIGHT : 0.0f;
+        q[i].z = 0;
+        q[i].w = 1;
+        q[i].col[0] = q[i].col[1] = q[i].col[2] = q[i].col[3] = 0.0f;
+        q[i].u0 = (i & 1) ? (float)wdt / 640.0f : 0.0f;
+        q[i].v0 = (i & 2) ? (float)h / 480.0f : 0.0f;
+        q[i].u1 = q[i].v1 = 0;
+    }
+    x->dev->SetVertexShaderConstantF(0, c, 1);
+    x->dev->SetPixelShader(x->psDepthUp);
+    x->dev->SetTexture(0, tex);
+    x->dev->SetSamplerState(0, D3DSAMP_ADDRESSU, D3DTADDRESS_CLAMP);
+    x->dev->SetSamplerState(0, D3DSAMP_ADDRESSV, D3DTADDRESS_CLAMP);
+    x->dev->SetSamplerState(0, D3DSAMP_MINFILTER, D3DTEXF_POINT);
+    x->dev->SetSamplerState(0, D3DSAMP_MAGFILTER, D3DTEXF_POINT);
+    // xenosdebug=24 (diagnosis): the depth written is also shown, red = depth, green = depth * 16 (fraction).
+    x->dev->SetRenderState(D3DRS_COLORWRITEENABLE, x->debug == 24 ? D3DCOLORWRITEENABLE_ALL : 0);
+    x->dev->SetRenderState(D3DRS_ZENABLE, TRUE);
+    x->dev->SetRenderState(D3DRS_ZFUNC, D3DCMP_ALWAYS);
+    x->dev->SetRenderState(D3DRS_ZWRITEENABLE, TRUE);
+    x->dev->SetRenderState(D3DRS_DEPTHBIAS, 0);
+    x->dev->SetRenderState(D3DRS_SLOPESCALEDEPTHBIAS, 0);
+    x->dev->SetRenderState(D3DRS_ALPHABLENDENABLE, FALSE);
+    x->dev->SetRenderState(D3DRS_ALPHATESTENABLE, FALSE);
+    x->dev->SetRenderState(D3DRS_SCISSORTESTENABLE, FALSE);
+    x->dev->SetRenderState(D3DRS_CULLMODE, D3DCULL_NONE);
+    x->dev->DrawPrimitiveUP(D3DPT_TRIANGLESTRIP, 2, q, sizeof(XVtx));
+    x->dev->SetRenderState(D3DRS_COLORWRITEENABLE, D3DCOLORWRITEENABLE_ALL);
+    x->dev->SetTexture(0, x->dummy);   // never left on a texture the next lock writes
+    x->edramDepthAddr = addr;
+    x->stats.zUploads++;
+}
+
 static void set_depth(Xenos *x, int hasDepth)
 {
     const H64RdpState *st = x->st;
@@ -3079,10 +3198,13 @@ static void log_mode(Xenos *x, int hasDepth, u32 tile)
              v[1], v[0], v[2], v[3], st->zMode, hasDepth, tile, v[5], v[6], v[7], st->primColor, st->envColor, st->primLodFrac);
 }
 
+static void depth_from_ram(Xenos *x, int hasDepth);
+
 static void setup_combined(Xenos *x, int hasDepth, TexBinding *tb0, TexBinding *tb1, u32 tile, int zOut)
 {
     // xenosdebug=20: the same for drawing into 8-bit colour images only.
     if (x->debug == 4 || (x->debug == 20 && x->st->colorFmt == FB_I8)) log_mode(x, hasDepth, tile);
+    depth_from_ram(x, hasDepth);   // before any state of this draw is set: it draws a quad of its own
     const H64RdpState *st = x->st;
     int two = (st->rasterFlags & RS_MULTI_CYCLE) != 0;
     u32 flags = two ? KEY_TWO_CYCLE : 0;
@@ -3724,6 +3846,8 @@ static int rdram_copy_rect(Xenos *x, const u32 *w)
     if (x->ramCopyHi <= x->ramCopyLo) { x->ramCopyLo = lo; x->ramCopyHi = hi; }
     else { if (lo < x->ramCopyLo) x->ramCopyLo = lo; if (hi > x->ramCopyHi) x->ramCopyHi = hi; }
     x->ramCopyGen = st->loadRamGen;
+    if (x->zCopyHi <= x->zCopyLo) { x->zCopyLo = lo; x->zCopyHi = hi; }
+    else { if (lo < x->zCopyLo) x->zCopyLo = lo; if (hi > x->zCopyHi) x->zCopyHi = hi; }
     // The depth image was written in memory: what EDRAM holds is stale (its
     // contents are not uploaded: cleared at the next draw with depth).
     if (lo < x->edramDepthAddr + 0x40000 && hi > x->edramDepthAddr) x->edramDepthAddr = 0xFFFFFFFFu;
@@ -3943,6 +4067,7 @@ static void xenos_reset(void *user)
         x->fb[i].valid = 0;
         x->fb[i].gpuDirty = 0;   // never copy the old frame back over the loaded RDRAM
     }
+    x->zCopyLo = x->zCopyHi = 0;
     x->curSlot = -1;
     x->edramOwner = -1;
     x->edramDepthAddr = 0xFFFFFFFFu;
@@ -4651,6 +4776,10 @@ H64Renderer *h64_xenos_create(H64System *sys, IDirect3DDevice9 *dev)
     memset(x->staleTmem, 0, sizeof(x->staleTmem));
     x->staleCount = 0;
     x->ramCopyLo = x->ramCopyHi = x->ramCopyGen = 0;
+    x->zCopyLo = x->zCopyHi = 0;
+    x->zUp[0] = x->zUp[1] = NULL;
+    x->zUpNext = 0;
+    x->psDepthUp = NULL;
     x->freshGen = x->freshUsed = 0;
     x->ramShadow = NULL;
     memset(&x->fbLoad, 0, sizeof(x->fbLoad));
@@ -4732,6 +4861,7 @@ H64Renderer *h64_xenos_create(H64System *sys, IDirect3DDevice9 *dev)
     x->pendingLo = x->pendingHi = 0;
     x->psFill = compile_ps(dev, s_psFillSource);
     x->psFallback = compile_ps(dev, s_psFallbackSource);
+    x->psDepthUp = compile_ps(dev, s_psDepthUpSource);
     x->dummy = make_dummy(dev);
     for (i = 0; i < 2; i++)
         if (FAILED(dev->CreateTexture(RT_WIDTH, RT_HEIGHT, 1, 0, D3DFMT_LIN_A8R8G8B8, D3DPOOL_DEFAULT, &x->cpuFb[i], NULL)))
@@ -4816,7 +4946,11 @@ void h64_xenos_free(H64Renderer *r)
         if (x->fb[i].front) x->fb[i].front->Release();
     }
     for (i = 0; i < 2; i++)
+    {
         if (x->cpuFb[i]) x->cpuFb[i]->Release();
+        if (x->zUp[i]) x->zUp[i]->Release();
+    }
+    if (x->psDepthUp) x->psDepthUp->Release();
     if (x->dummy) x->dummy->Release();
     if (x->psCopy) x->psCopy->Release();
     if (x->psFill) x->psFill->Release();
