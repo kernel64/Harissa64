@@ -55,7 +55,7 @@ struct H64Rsp
     u32 r[32];
     u32 pc, nextPc;            // 12-bit IMEM addresses
     // Vector unit (element 0 is the first in memory order)
-    u16 vr[32][8];
+    H64_ALIGN(16) u16 vr[32][8];   // 16-byte aligned with the accumulator and flags after it (the recompiler's VMX code)
     u16 acch[8], accm[8], accl[8];
     u16 vcoh[8], vcol[8], vcch[8], vccl[8], vce[8];   // 0 or 0xFFFF per element
     s16 divin, divout;

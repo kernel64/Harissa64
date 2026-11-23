@@ -111,6 +111,8 @@ struct H64RspJit
     RspBlock *loopBlock;    // the last pure self loop left in this catch-up, and the registers then
     u32 loopR[32];
     int check;
+    int vmx;                // the vector registers, accumulator and DMEM are 16-byte aligned: VMX code for the hot vector ops
+    u8 *selMem, *sel;       // element-selector permute masks (16 x 16 bytes, 16-byte aligned)
 };
 
 typedef uintptr_t (*EnterFn)(H64System *, u32 *);
@@ -359,6 +361,217 @@ static void emit_mem(Gen *g, u32 op, u32 pc)
     ppc_patch_here(&g->c, done);
 }
 
+// ---- Vector unit in VMX (Xenon's VMX128 runs the plain VMX encodings) ----
+// Each operation loads what it reads from H64Rsp (vr, acch/accm/accl,
+// vcoh/vcol) into v0..v13 (volatile on both ABIs), computes the lanes as
+// h64_rsp_vu.cpp does, and stores everything it writes. Element 0 is the
+// first halfword in memory: lane 0 of a big-endian VMX register.
+static void vx(H64PpcCode *c, u32 xo, u32 d, u32 a, u32 b) { ppc_put(c, (4u << 26) | (d << 21) | (a << 16) | (b << 11) | xo); }
+static void va(H64PpcCode *c, u32 xo, u32 d, u32 a, u32 b, u32 cc) { ppc_put(c, (4u << 26) | (d << 21) | (a << 16) | (b << 11) | (cc << 6) | xo); }
+enum { VADDUHM = 64, VADDUWM = 128, VADDCUW = 384, VAND = 1028, VANDC = 1092, VOR = 1156, VXOR = 1220,
+       VMULESH = 840, VMULOSH = 328, VMULEUH = 584, VMULOUH = 72, VMRGHH = 76, VMRGLH = 332, VMRGHW = 140, VMRGLW = 396,
+       VPKUWUM = 78, VPKSWSS = 462, VSRW = 644, VSRAW = 900, VSLW = 388, VSRH = 580, VSPLTISW = 908, VSPLTISH = 844,
+       VCMPEQUW = 134, VCMPGTUH = 582, VPERM = 43, VSEL = 42 };
+static void splt_w(H64PpcCode *c, u32 d, s32 imm) { vx(c, VSPLTISW, d, (u32)imm & 31, 0); }
+static void splt_h(H64PpcCode *c, u32 d, s32 imm) { vx(c, VSPLTISH, d, (u32)imm & 31, 0); }
+
+static void vld(Gen *g, u32 v, s32 off)
+{
+    ppc_li(&g->c, 11, off);
+    ppc_put(&g->c, ppc_x(v, JR_RSP, 11, 103, 0));   // lvx
+}
+
+static void vst(Gen *g, u32 v, s32 off)
+{
+    ppc_li(&g->c, 11, off);
+    ppc_put(&g->c, ppc_x(v, JR_RSP, 11, 231, 0));   // stvx
+}
+
+#define OFF_V(n) ((s32)(offsetof(H64Rsp, vr) + 16 * (n)))
+
+// v = vr[vt] with element selector e applied.
+static void v_sel(Gen *g, u32 v, u32 vt, u32 e)
+{
+    vld(g, v, OFF_V(vt));
+    if (e >= 2)
+    {
+        put_ptr(g, 12, g->sys->rspJit->sel + 16 * e);
+        ppc_put(&g->c, ppc_x(13, 0, 12, 103, 0));   // lvx v13, 0, r12
+        va(&g->c, VPERM, v, v, v, 13);
+    }
+}
+
+// Whether the operation has VMX code here.
+static int vmx_op(const H64RspJit *j, u32 op)
+{
+    u32 o = op >> 26;
+    if (!j->vmx) return 0;
+    if (o == 0x12 && (op & 0x02000000u))
+    {
+        u32 f = op & 0x3F;
+        return f == 0x00 || f == 0x04 || f == 0x08 || f == 0x14 || f == 0x28 || f == 0x2A || f == 0x2C;
+    }
+    if ((o == 0x32 || o == 0x3A) && ((op >> 11) & 31) == 0x04 && ((op >> 7) & 15) == 0) return 1;   // LQV/SQV, element 0
+    return 0;
+}
+
+static void emit_vmx(Gen *g, u32 op, u32 pc)
+{
+    H64PpcCode *c = &g->c;
+    u32 o = op >> 26;
+    if (o == 0x32 || o == 0x3A)
+    {
+        // LQV/SQV of a whole register at an aligned address, else the interpreter.
+        u32 base = rget(g, RS(op)), vt = RT(op), slow, done;
+        s32 imm = (s32)((op & 0x7F) ^ 0x40) - 0x40;
+        ppc_addi(c, 3, base, imm * 16);
+        ppc_rlwinm(c, 3, 3, 0, 20, 31);
+        ppc_andi_(c, 0, 3, 15);
+        slow = ppc_bc_fwd(c, 4, 0, PPC_EQ);
+        if (o == 0x32)
+        {
+            ppc_put(c, ppc_x(0, JR_DMEM, 3, 103, 0));   // lvx v0, dmem, addr
+            vst(g, 0, OFF_V(vt));
+        }
+        else
+        {
+            vld(g, 0, OFF_V(vt));
+            ppc_put(c, ppc_x(0, JR_DMEM, 3, 231, 0));   // stvx
+        }
+        done = ppc_b_fwd(c);
+        ppc_patch_here(c, slow);
+        call_exec(g, op, pc, 0, 1);
+        ppc_patch_here(c, done);
+        return;
+    }
+    {
+        u32 e = (op >> 21) & 15, vt = (op >> 16) & 31, vs = (op >> 11) & 31, vd = (op >> 6) & 31, f = op & 0x3F;
+        vld(g, 1, OFF_V(vs));
+        v_sel(g, 2, vt, e);
+        switch (f)
+        {
+        case 0x14:   // VADDC: sum, carry out into VCO low, VCO high cleared
+            vx(c, VADDUHM, 3, 1, 2);
+            vx(c, VCMPGTUH, 4, 1, 3);       // vs > sum (unsigned): carried
+            vx(c, VXOR, 5, 5, 5);
+            vst(g, 3, OFF(accl));
+            vst(g, 4, OFF(vcol));
+            vst(g, 5, OFF(vcoh));
+            vst(g, 3, OFF_V(vd));
+            return;
+        case 0x28: case 0x2A: case 0x2C:   // VAND, VOR, VXOR
+            vx(c, f == 0x28 ? VAND : f == 0x2A ? VOR : VXOR, 3, 1, 2);
+            vst(g, 3, OFF(accl));
+            vst(g, 3, OFF_V(vd));
+            return;
+        case 0x04:   // VMUDL: (vs * vte) >> 16 unsigned; accumulator = that
+            vx(c, VMULEUH, 3, 1, 2);
+            vx(c, VMULOUH, 4, 1, 2);
+            vx(c, VMRGHW, 5, 3, 4);         // lanes 0-3 (32-bit products)
+            vx(c, VMRGLW, 6, 3, 4);         // lanes 4-7
+            splt_w(c, 7, -16);              // shift 16
+            vx(c, VSRW, 5, 5, 7);
+            vx(c, VSRW, 6, 6, 7);
+            vx(c, VPKUWUM, 3, 5, 6);
+            vx(c, VXOR, 4, 4, 4);
+            vst(g, 3, OFF(accl));
+            vst(g, 4, OFF(accm));
+            vst(g, 4, OFF(acch));
+            vst(g, 3, OFF_V(vd));
+            return;
+        case 0x00:   // VMULF: acc = vs * vte * 2 + 0x8000, result = acc >> 16 clamped
+        {
+            // p = vs * vte (32-bit); q = 2p + 0x8000 (mod 2^32). Only p =
+            // 0x40000000 (-32768 * -32768) makes 2p + 0x8000 leave 32 bits:
+            // then acch = 0 and the result clamps to 0x7FFF.
+            vx(c, VMULESH, 3, 1, 2);
+            vx(c, VMULOSH, 4, 1, 2);
+            vx(c, VMRGHW, 5, 3, 4);         // p lanes 0-3
+            vx(c, VMRGLW, 6, 3, 4);         // p lanes 4-7
+            splt_w(c, 7, 1);
+            splt_w(c, 8, 15);
+            vx(c, VSLW, 7, 7, 8);           // 0x8000
+            splt_w(c, 8, 1);
+            splt_w(c, 9, -2);               // shift 30
+            vx(c, VSLW, 8, 8, 9);           // 0x40000000
+            vx(c, VCMPEQUW, 12, 5, 8);      // overflow lanes 0-3
+            vx(c, VCMPEQUW, 13, 6, 8);      // 4-7
+            vx(c, VADDUWM, 10, 5, 5);
+            vx(c, VADDUWM, 10, 10, 7);      // q lanes 0-3
+            vx(c, VADDUWM, 11, 6, 6);
+            vx(c, VADDUWM, 11, 11, 7);      // q lanes 4-7
+            vx(c, VPKUWUM, 3, 10, 11);
+            vst(g, 3, OFF(accl));
+            splt_w(c, 9, -16);              // shift 16
+            vx(c, VSRW, 3, 10, 9);
+            vx(c, VSRW, 4, 11, 9);
+            vx(c, VPKUWUM, 3, 3, 4);
+            vst(g, 3, OFF(accm));
+            splt_w(c, 8, -1);               // shift 31
+            vx(c, VSRAW, 3, 10, 8);
+            vx(c, VSRAW, 4, 11, 8);
+            vx(c, VANDC, 3, 3, 12);
+            vx(c, VANDC, 4, 4, 13);
+            vx(c, VPKUWUM, 3, 3, 4);
+            vst(g, 3, OFF(acch));
+            vx(c, VSRAW, 3, 10, 9);         // q >> 16 (signed)
+            vx(c, VSRAW, 4, 11, 9);
+            vx(c, VPKSWSS, 3, 3, 4);        // clamped to 16 bits
+            vx(c, VPKUWUM, 12, 12, 13);     // overflow, halfwords
+            splt_h(c, 5, -1);
+            splt_h(c, 6, 1);
+            vx(c, VSRH, 5, 5, 6);           // 0x7FFF
+            va(c, VSEL, 3, 3, 5, 12);
+            vst(g, 3, OFF_V(vd));
+            return;
+        }
+        default:     // 0x08 VMACF: acc += vs * vte * 2, result = (acch:accm) clamped
+        {
+            u32 half;
+            vx(c, VMULESH, 3, 1, 2);
+            vx(c, VMULOSH, 4, 1, 2);
+            vx(c, VMRGHW, 5, 3, 4);         // p lanes 0-3
+            vx(c, VMRGLW, 6, 3, 4);         // p lanes 4-7
+            vld(g, 1, OFF(accm));
+            vld(g, 2, OFF(accl));
+            vx(c, VMRGHH, 7, 1, 2);         // accm:accl lanes 0-3
+            vx(c, VMRGLH, 8, 1, 2);         // lanes 4-7
+            splt_w(c, 9, -1);               // shift 31
+            // Adding 2p is adding p twice (2p may need 33 bits): each add's
+            // carry out of the low 32 bits and p's sign go to acch.
+            for (half = 0; half < 2; half++)
+            {
+                u32 lo = half ? 8 : 7, pr = half ? 6 : 5, d = half ? 11 : 10;
+                vx(c, VADDCUW, d, lo, pr);  // carry 1
+                vx(c, VADDUWM, lo, lo, pr);
+                vx(c, VADDCUW, 3, lo, pr);  // carry 2
+                vx(c, VADDUWM, lo, lo, pr);
+                vx(c, VADDUWM, d, d, 3);
+                vx(c, VSRAW, 3, pr, 9);     // sign: 0 or -1
+                vx(c, VADDUWM, d, d, 3);
+                vx(c, VADDUWM, d, d, 3);
+            }
+            vx(c, VPKUWUM, 3, 10, 11);      // acch increments (mod 2^16)
+            vld(g, 4, OFF(acch));
+            vx(c, VADDUHM, 4, 4, 3);
+            vst(g, 4, OFF(acch));
+            vx(c, VPKUWUM, 3, 7, 8);
+            vst(g, 3, OFF(accl));
+            splt_w(c, 9, -16);              // shift 16
+            vx(c, VSRW, 5, 7, 9);
+            vx(c, VSRW, 6, 8, 9);
+            vx(c, VPKUWUM, 5, 5, 6);        // accm
+            vst(g, 5, OFF(accm));
+            vx(c, VMRGHH, 6, 4, 5);         // acch:accm lanes 0-3
+            vx(c, VMRGLH, 7, 4, 5);
+            vx(c, VPKSWSS, 3, 6, 7);
+            vst(g, 3, OFF_V(vd));
+            return;
+        }
+        }
+    }
+}
+
 // One non-branch instruction.
 static void emit_op(Gen *g, u32 op, u32 pc)
 {
@@ -420,6 +633,13 @@ static void emit_op(Gen *g, u32 op, u32 pc)
         if (RS(op) == 0x00) call_exec_masked(g, op, pc, 0, 1u << RT(op));   // MFC0
         return;
     case 0x12: case 0x32: case 0x3A:
+    {
+        if (vmx_op(g->sys->rspJit, op))
+        {
+            emit_vmx(g, op, pc);
+            return;
+        }
+    }
     {
         // Vector unit: LWC2/SWC2 read their base, MTC2/CTC2 their source,
         // MFC2/CFC2 write a scalar register, the rest touch none.
@@ -944,7 +1164,9 @@ static void check_block(H64System *sys, RspBlock *b)
         rsp->clocks != after.clocks || memcmp(rsp->stage, after.stage, sizeof(rsp->stage)) ||
         rsp->singleIssue != after.singleIssue || rsp->delaySlot != after.delaySlot || rsp->delayTarget != after.delayTarget ||
         rsp->stalls != after.stalls || rsp->dualIssues != after.dualIssues || memcmp(sys->spMem, dmemAfter, 0x1000) ||
-        memcmp(rsp->vr, after.vr, sizeof(rsp->vr)))
+        memcmp(rsp->vr, after.vr, sizeof(rsp->vr)) || memcmp(rsp->acch, after.acch, 3 * sizeof(rsp->acch)) ||
+        memcmp(rsp->vcoh, after.vcoh, 5 * sizeof(rsp->vcoh)) || rsp->divin != after.divin || rsp->divout != after.divout ||
+        rsp->divdp != after.divdp)
     {
         u32 i;
         H64_WARN("[rspjit] check: block %03X (exit kind %d) differs: pc %03X/%03X frac %d/%d clocks %llu/%llu stalls %llu/%llu dual %llu/%llu single %d/%d slot %d/%d dt %03X/%03X",
@@ -959,6 +1181,10 @@ static void check_block(H64System *sys, RspBlock *b)
                 H64_WARN("[rspjit]   stage %u: %08X %08X %u / %08X %08X %u", i, rsp->stage[i].rWrite, rsp->stage[i].vWrite,
                          rsp->stage[i].load, after.stage[i].rWrite, after.stage[i].vWrite, after.stage[i].load);
         if (memcmp(sys->spMem, dmemAfter, 0x1000)) H64_WARN("[rspjit]   DMEM differs");
+        for (i = 0; i < 32; i++)
+            if (memcmp(rsp->vr[i], after.vr[i], 16)) H64_WARN("[rspjit]   v%u differs", i);
+        if (memcmp(rsp->acch, after.acch, 3 * sizeof(rsp->acch))) H64_WARN("[rspjit]   accumulator differs");
+        if (memcmp(rsp->vcoh, after.vcoh, 5 * sizeof(rsp->vcoh))) H64_WARN("[rspjit]   flags differ");
     }
     // Go on from the interpreter's state (it is the reference).
 }
@@ -1082,6 +1308,30 @@ int h64_rsp_jit_init(H64System *sys, void *execMem, u32 size, void (*flushIcache
     j->mem = (u8 *)execMem;
     j->memSize = size;
     j->flushIcache = flushIcache;
+    // VMX code for the vector unit needs 16-byte aligned registers (lvx/stvx).
+    j->vmx = !((uintptr_t)sys->rsp.vr & 15) && !((uintptr_t)sys->rsp.acch & 15) && !((uintptr_t)sys->rsp.vcol & 15) &&
+             !((uintptr_t)sys->spMem & 15);
+    j->selMem = (u8 *)malloc(16 * 16 + 15);
+    if (j->selMem)
+    {
+        static const u8 src[16][8] = {
+            { 0, 1, 2, 3, 4, 5, 6, 7 }, { 0, 1, 2, 3, 4, 5, 6, 7 }, { 0, 0, 2, 2, 4, 4, 6, 6 }, { 1, 1, 3, 3, 5, 5, 7, 7 },
+            { 0, 0, 0, 0, 4, 4, 4, 4 }, { 1, 1, 1, 1, 5, 5, 5, 5 }, { 2, 2, 2, 2, 6, 6, 6, 6 }, { 3, 3, 3, 3, 7, 7, 7, 7 },
+            { 0, 0, 0, 0, 0, 0, 0, 0 }, { 1, 1, 1, 1, 1, 1, 1, 1 }, { 2, 2, 2, 2, 2, 2, 2, 2 }, { 3, 3, 3, 3, 3, 3, 3, 3 },
+            { 4, 4, 4, 4, 4, 4, 4, 4 }, { 5, 5, 5, 5, 5, 5, 5, 5 }, { 6, 6, 6, 6, 6, 6, 6, 6 }, { 7, 7, 7, 7, 7, 7, 7, 7 },
+        };
+        u32 e, n;
+        j->sel = (u8 *)(((uintptr_t)j->selMem + 15) & ~(uintptr_t)15);
+        for (e = 0; e < 16; e++)
+            for (n = 0; n < 8; n++)
+            {
+                j->sel[16 * e + 2 * n] = (u8)(2 * src[e][n]);
+                j->sel[16 * e + 2 * n + 1] = (u8)(2 * src[e][n] + 1);
+            }
+    }
+    else j->vmx = 0;
+    if (getenv("H64_RSPJIT_NOVMX")) j->vmx = 0;
+    if (!j->vmx) H64_INFO("[rspjit] vector unit interpreted (registers not 16-byte aligned or VMX off)");
     emit_runtime(j);
     sys->rspJit = j;
     sys->rsp.imemDirty = 1;
@@ -1096,6 +1346,7 @@ void h64_rsp_jit_free(H64System *sys)
     for (i = 0; i < j->nPools; i++) free(j->pools[i]);
     free(j->blocks);
     free(j->mid);
+    free(j->selMem);
     free(j);
     sys->rspJit = 0;
 }

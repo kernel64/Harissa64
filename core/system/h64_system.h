@@ -187,7 +187,7 @@ struct H64System
     H64Options options;
 
     u8 *rdram;          // H64_RDRAM_SIZE bytes, N64 byte order
-    u8 spMem[0x2000];   // DMEM (0x0000) + IMEM (0x1000)
+    H64_ALIGN(16) u8 spMem[0x2000];   // DMEM (0x0000) + IMEM (0x1000); 16-byte aligned (RSP recompiler's VMX code)
     u8 pifRam[64];
     H64Rom rom;
     H64SaveMem *save;   // cartridge save memory and Controller Pak (kept across resets)
