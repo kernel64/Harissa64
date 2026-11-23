@@ -457,6 +457,9 @@ static void apply_idle_yield(H64System *sys)
     for (i = 0; i < sizeof(s_gameCpi) / sizeof(s_gameCpi[0]); i++)
         if (!memcmp(sys->rom.gameCode, s_gameCpi[i].code, 3)) sys->options.gameCpi = s_gameCpi[i].cpi;
     sys->options.countWaitPc = sys->options.countWaitStep = sys->options.countWaitQueue = 0;
+    // Homebrews made with libdragon keep its default game code "ED": its
+    // wait loops are found by their code (h64_jit_gen.cpp).
+    sys->options.libdragonWait = !memcmp(sys->rom.gameCode, "NED", 3);
     for (i = 0; i < sizeof(s_countWait) / sizeof(s_countWait[0]); i++)
         if (!memcmp(sys->rom.gameCode, s_countWait[i].code, 3))
         {

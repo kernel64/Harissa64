@@ -2735,6 +2735,32 @@ static int side_branch_ok(u32 op, u32 pc, u32 ds, u32 blockPc)
 
 // A block already starts at pc: a block going on there would duplicate its
 // code (Perfect Dark compiled 3.7 times as many instructions).
+// libdragon's wait loops (display_get waiting for a free framebuffer, the
+// waits on RSP signals): their head calls rsp_check_assert (which reads
+// SP_STATUS, SP_PC and IMEM: three slow I/O reads a turn), reads Count for a
+// timeout, and branches back on v0. Waiting in them cost the console more
+// than the emulated time (SSF2T 64: ~760k interpreted reads a second).
+static int libdragon_wait_head(H64System *sys, u32 pc, u32 paddr)
+{
+    static const u32 sig[3] = { 0x3C03A404u, 0x8C620010u, 0x30420003u };   // lui v1,0xA404; lw v0,16(v1); andi v0,v0,3
+    u32 k, call = 0, count = 0;
+    for (k = 0; k < 16 && paddr + 4 * k + 4 <= H64_RDRAM_SIZE; k++)
+    {
+        u32 w = h64_load_be32(sys->rdram + paddr + 4 * k);
+        if ((w >> 26) == 0x03 && !call)
+        {
+            u32 f = ((pc & 0xF0000000u) | ((w & 0x3FFFFFFu) << 2)) & 0x1FFFFFFFu;
+            if (f + 12 <= H64_RDRAM_SIZE && h64_load_be32(sys->rdram + f) == sig[0] &&
+                h64_load_be32(sys->rdram + f + 4) == sig[1] && h64_load_be32(sys->rdram + f + 8) == sig[2])
+                call = 1;
+        }
+        else if (w == 0x40024800u && call) count = 1;   // mfc0 v0, Count
+        else if ((w >> 16) == 0x1040u && count && pc + 4 * k + 4 + ((u32)(s32)(s16)w << 2) == pc)
+            return 1;   // beqz v0, <head>
+    }
+    return 0;
+}
+
 static int block_starts_at(const H64Jit *j, u32 pc)
 {
     const H64JitBlock *b = j->hash[(pc >> 2) & 8191];
@@ -3001,6 +3027,7 @@ H64JitBlock *h64_jit_compile(H64System *sys, u32 pc, u32 paddr)
     if (g.native) classify_idle(b, ops, n);
     if (g.native && sys->options.idleYieldPc && pc == sys->options.idleYieldPc) b->idle = 3;
     if (g.native && sys->options.countWaitPc && pc == sys->options.countWaitPc) b->idle = 4;
+    if (g.native && sys->options.libdragonWait && !b->idle && libdragon_wait_head(sys, pc, paddr)) b->idle = 4;
     b->fn = 0;
     if (j->dumpFile)
     {
