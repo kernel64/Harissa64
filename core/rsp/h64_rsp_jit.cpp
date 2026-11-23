@@ -409,7 +409,10 @@ static int vmx_op(const H64RspJit *j, u32 op)
     if (o == 0x12 && (op & 0x02000000u))
     {
         u32 f = op & 0x3F;
-        return f == 0x00 || f == 0x04 || f == 0x08 || f == 0x14 || f == 0x28 || f == 0x2A || f == 0x2C;
+        // Not the multiplies: Xenon's VMX128 has no vmulesh/vmulosh/vmuleuh/
+        // vmulouh (illegal instruction on the console; QEMU runs them). Their
+        // code below stays for a float-based version.
+        return f == 0x14 || f == 0x28 || f == 0x2A || f == 0x2C;
     }
     if ((o == 0x32 || o == 0x3A) && ((op >> 11) & 31) == 0x04 && ((op >> 7) & 15) == 0) return 1;   // LQV/SQV, element 0
     return 0;
@@ -1330,7 +1333,6 @@ int h64_rsp_jit_init(H64System *sys, void *execMem, u32 size, void (*flushIcache
             }
     }
     else j->vmx = 0;
-    if (getenv("H64_RSPJIT_NOVMX")) j->vmx = 0;
     if (!j->vmx) H64_INFO("[rspjit] vector unit interpreted (registers not 16-byte aligned or VMX off)");
     emit_runtime(j);
     sys->rspJit = j;
