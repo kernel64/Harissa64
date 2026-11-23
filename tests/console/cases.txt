@@ -14,3 +14,5 @@ pm_house|Paper Mario (U).zip|pm_house.h64s|6000||60|
 lod_walls|Castlevania - Legacy of Darkness (U).zip|lod_user1.h64s|2300||1080|
 dk64_camera|Donkey Kong 64 (U).zip|dk64_user1.h64s|7451||760|
 browser_art|-|-|0||0|browsersel=Madden NFL 2001 (U).zip;uilang=en
+# Mario Party 3 Winner's Wheel (GitHub issue #32): background strips with ALPHA_CVG_SEL
+i32_mp3|Mario Party 3 (U).zip|i32_mp3_s1.h64s|0||60|

@@ -2081,7 +2081,7 @@ int __cdecl main()
     else if (cfg.renderTest[0] && dev)
     {
         // Render tests: scenes drawn by Xenos, images written next to them (xb_rtest.h), then the dashboard.
-        XbRenderTest(dev, cfg.renderTest, cfg.renderTestScale);
+        XbRenderTest(dev, cfg.renderTest, cfg.renderTestScale, cfg.xenosDebug);
     }
     else if (dev)
     {

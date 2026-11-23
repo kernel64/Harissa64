@@ -14,6 +14,6 @@
 #include <xtl.h>
 
 // Returns the number of cases drawn.
-int XbRenderTest(IDirect3DDevice9 *dev, const char *folder, int scale);
+int XbRenderTest(IDirect3DDevice9 *dev, const char *folder, int scale, int debug);
 
 #endif

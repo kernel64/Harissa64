@@ -19,6 +19,7 @@
 // black screen for a minute looked like a hung console, and turning it off
 // then breaks the run.
 static struct { u32 index, total; char name[64]; } s_prog;
+static int s_debug;   // xenosdebug= for every scene
 
 static void Progress(IDirect3DDevice9 *dev, const char *status)
 {
@@ -137,6 +138,7 @@ static int RunCase(IDirect3DDevice9 *dev, const char *dir, const char *name, int
         free(code);
     }
     r = h64_xenos_create(sys, dev);   // sets options.rdpStateOnly: the software RDP keeps state only
+    if (r && s_debug) h64_xenos_set_debug(r, s_debug);   // ini xenosdebug= (diagnosis)
     if (!r) { H64_ERROR("[rtest] %s: no renderer", name); h64_rdp_free(sys); free(sys->rdram); free(sys); free(data); return 0; }
     memset(&o, 0, sizeof(o));
     if (scale >= 1 && scale <= 3) o.scale = scale;
@@ -192,8 +194,9 @@ static int RunCase(IDirect3DDevice9 *dev, const char *dir, const char *name, int
     return 1;
 }
 
-int XbRenderTest(IDirect3DDevice9 *dev, const char *folder, int scale)
+int XbRenderTest(IDirect3DDevice9 *dev, const char *folder, int scale, int debug)
 {
+    s_debug = debug;
     char pattern[300];
     WIN32_FIND_DATAA fd;
     HANDLE f;

@@ -164,6 +164,9 @@ struct Xenos
     int cpuFbNext;
 
     std::map<u64, IDirect3DPixelShader9 *> shaders;
+    // The same keys with the combined alpha replaced by full coverage (ALPHA_CVG_SEL, see setup_combined).
+    std::map<u64, IDirect3DPixelShader9 *> shadersCvg;
+    int alphaCvg;   // the next combiner_shader: alpha = coverage (1.0)
     std::map<u64, int> shaderT1;   // per combiner shader: whether it samples t1 (unit 1)
     int usesT1;                    // the shader set by the last setup_combined
     // Texture LOD (mip-mapping): a chain of tiles (each half the previous)
@@ -759,11 +762,12 @@ static const char s_ps3PointSource[] =
 static IDirect3DPixelShader9 *combiner_shader(Xenos *x, u32 flags)
 {
     u64 key = (x->combineRaw & 0x00FFFFFFFFFFFFFFull) | ((u64)flags << 56);
-    std::map<u64, IDirect3DPixelShader9 *>::iterator it = x->shaders.find(key);
+    std::map<u64, IDirect3DPixelShader9 *> &shaders = x->alphaCvg ? x->shadersCvg : x->shaders;
+    std::map<u64, IDirect3DPixelShader9 *>::iterator it = shaders.find(key);
     // static: ~20 KB, too much for a worker thread's stack (one thread compiles shaders at a time)
     static char src[12288], c0[512], c1[512], dbg[256], texs[2048], lodsrc[6144];
     IDirect3DPixelShader9 *ps;
-    if (it != x->shaders.end())
+    if (it != shaders.end())
     {
         x->usesT1 = x->shaderT1[key];
         return it->second;
@@ -771,6 +775,15 @@ static IDirect3DPixelShader9 *combiner_shader(Xenos *x, u32 flags)
     combiner_cycle(c0, sizeof(c0), &x->st->combiner[0], 0, !(flags & KEY_TWO_CYCLE));
     if (flags & KEY_TWO_CYCLE) combiner_cycle(c1, sizeof(c1), &x->st->combiner[1], 1, 1);
     else c1[0] = 0;
+    // ALPHA_CVG_SEL without CVG_X_ALPHA: the RDP's alpha (blender, alpha
+    // compare) is the pixel's coverage, full inside a primitive, whatever
+    // the combiner gave (combiner_cycle1 in h64_rdp_render.cpp).
+    if (x->alphaCvg)
+    {
+        char *last = (flags & KEY_TWO_CYCLE) ? c1 : c0;
+        size_t n = strlen(last);
+        if (n + 24 < sizeof(c0)) strcpy(last + n, "  comb.a = 1.0;\n");
+    }
     x->usesT1 = strstr(c0, "t1.") || strstr(c1, "t1.");
     x->shaderT1[key] = x->usesT1;
     if (flags & KEY_LOD)
@@ -854,7 +867,7 @@ static IDirect3DPixelShader9 *combiner_shader(Xenos *x, u32 flags)
         H64_WARN("[xenos]   c1: %s", c1);
     }
     ps = compile_ps(x->dev, src);
-    x->shaders[key] = ps;
+    shaders[key] = ps;
     x->stats.shaderCompiles++;
     return ps;
 }
@@ -3232,6 +3245,7 @@ static void setup_combined(Xenos *x, int hasDepth, TexBinding *tb0, TexBinding *
         !x->hdOn && x->debug != 21)   // xenosdebug=21: no mip-mapping (diagnosis)
         mipTex = get_mip_texture(x, tile, x->curLevels, lodMode == 1, &mipB, &mipN);
     ps = NULL;
+    x->alphaCvg = (st->rasterFlags & (RS_ALPHA_CVG_SELECT | RS_CVG_TIMES_ALPHA)) == RS_ALPHA_CVG_SELECT;
     if (mipTex)
     {
         ps = combiner_shader(x, flags | KEY_LOD |
@@ -4946,6 +4960,8 @@ void h64_xenos_free(H64Renderer *r)
     }
     for (it = x->shaders.begin(); it != x->shaders.end(); ++it)
         if (it->second) it->second->Release();
+    for (it = x->shadersCvg.begin(); it != x->shadersCvg.end(); ++it)
+        if (it->second) it->second->Release();
     for (i = 0; i < FB_SLOTS; i++)
     {
         if (x->fb[i].tex) x->fb[i].tex->Release();
@@ -5224,6 +5240,7 @@ void h64_xenos_set_debug(H64Renderer *r, int mode)
     x->debug = mode;
     s_logCompiles = mode == 18;
     x->shaders.clear();   // leaks the compiled shaders: debug only
+    x->shadersCvg.clear();
     x->shaderT1.clear();
 }
 
