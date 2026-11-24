@@ -167,6 +167,12 @@ static const GameProfile s_profiles[] = {
     // bars) until a state load dropped the frames. The original game made
     // no copy back from its character select to a match.
     { "NAL", "Super Smash Bros.", H64_GP_COPY_BACK_SAME_WIDTH },
+    // After Face Lift it draws one frame into 0x254080 (the still behind
+    // "MARIO WINS"), then loads the winner's coins and later the boards'
+    // textures into that memory: copied back, the old frame replaced them
+    // (black boxes, a broken board until the game was restarted; GitHub
+    // issue #32). Its frame reads are as wide as the frame.
+    { "CLB", "Mario Party", H64_GP_COPY_BACK_SAME_WIDTH },
     // Calls osContInit before its timers exist: a cold boot with Count near
     // 0 armed a timer there and read a null pointer (nothing on screen).
     { "NBX", "BattleTanx", H64_GP_BOOT_TIME },
