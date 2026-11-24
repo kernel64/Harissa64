@@ -24,3 +24,5 @@ i33_gecs|GoldenEye 007 (U).zip|ge_charsel.h64s|0||60|
 i33_gearmed|GoldenEye 007 (U).zip|ge_2p_armed.h64s|0||60|
 # Mario Party 1 (GitHub issue #32): the winner's coins after Face Lift (copy-backs only for loads as wide as the frame)
 i32_mp1|Mario Party (U).zip|i32_mp1_s1.h64s|0||470|
+# Mario Party 2 (E) (GitHub issue #32): Honeycomb Havoc (2.2.0 drew it on black)
+i32_mp2|Mario Party 2 (E).zip|i32_mp2_s1.h64s|0|START@100-106|500|

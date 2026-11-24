@@ -56,3 +56,4 @@ kirby_select|Kirby 64 - The Crystal Shards (U).zip|kirby_mg2.h64s|120|
 ssf2t_fight1|SSF2T 64.z64|ssf2t_fight1.h64s|120|
 ge_charsel|GoldenEye 007 (U).zip|ge_charsel.h64s|120|
 ge_2p_armed|GoldenEye 007 (U).zip|ge_2p_armed.h64s|120|
+i32_mp2_honey|Mario Party 2 (E).zip|i32_mp2_s1.h64s|420|START@100-106
