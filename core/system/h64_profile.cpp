@@ -311,7 +311,9 @@ enum { H64_GX_SOFT_TINY = 1,    // options.gfxSoftTiny
        H64_GX_SKIP_ZIMAGE = 128,      // options.gfxSkipZImage
        H64_GX_DECAL_STENCIL = 256,    // options.gfxDecalStencil
        H64_GX_ALPHA_DITHER = 512,     // options.gfxAlphaDither
-       H64_GX_LOD_TILE = 1024 };      // options.gfxLodTile
+       H64_GX_LOD_TILE = 1024,        // options.gfxLodTile
+       H64_GX_SOFT_SPRITES = 2048,    // options.gfxSoftSprites
+       H64_GX_SCREEN_BLEND = 4096 };  // options.gfxScreenBlend
 struct GameExtra { const char *code; u32 extra; };
 static const GameExtra s_extras[] = {
     // Each character's shaded palette is drawn into a 16x1 image, then loaded
@@ -341,7 +343,15 @@ static const GameExtra s_extras[] = {
     // and back (two resolves and two full-screen restores of the 960x720
     // target), up to ~60 ms a frame at the start of each point. Nothing read
     // what the GPU drew there: not drawn (h64_xenos.cpp, skip_zimage).
-    { "NM8", H64_GX_SKIP_ZIMAGE },
+    // Those sprites are the ball's glow mask: drawn in software into memory
+    // now, and the glow ((1 - frame) * mask + frame, the frame behind it
+    // loaded from the colour image) blended by the GPU over its frame
+    // (copy-backs are off: the glow read stale memory, a green trail). The
+    // far line judge (and the far player on some courts) is drawn into a
+    // 64x64 image with its own depth clear, then shown as a cut-out texture:
+    // without copy-backs it was missing (GitHub issue #32). Drawn in
+    // software, with the depth test.
+    { "NM8", H64_GX_SKIP_ZIMAGE | H64_GX_SOFT_SPRITES | H64_GX_SCREEN_BLEND },
     // Each player's shadow: his silhouette drawn on the pitch as depth only,
     // then a dark quad as a decal (Z mode 3) over it. The GPU's decal test
     // only had the near side: the whole quad showed as a dark rectangle.
@@ -411,6 +421,8 @@ void h64_apply_game_profile(H64System *sys)
     sys->options.gfxDecalStencil = (extra & H64_GX_DECAL_STENCIL) != 0;
     sys->options.gfxAlphaDither = (extra & H64_GX_ALPHA_DITHER) != 0;
     sys->options.gfxLodTile = (extra & H64_GX_LOD_TILE) != 0;
+    sys->options.gfxSoftSprites = (extra & H64_GX_SOFT_SPRITES) != 0;
+    sys->options.gfxScreenBlend = (extra & H64_GX_SCREEN_BLEND) != 0;
     if (name) H64_INFO("[profile] %s: flags %X%s", name, f, extra ? " (+ extra options)" : "");
 }
 
@@ -426,6 +438,12 @@ static const GameCpi s_gameCpi[] = {
     // message arrives: 39-51 VI/s and the sound cut at 2 (the console's
     // recompiled code cannot keep up with that many instructions), 60 at 3.
     { "NNA", 3 },
+    // Donald Duck Goin' Quackers / Quack Attack: after some nephews' dialogue
+    // Donald never gets control back (GitHub issue #32; the "nephew softlock"
+    // speedrunners know from Project64 at Counter Factor 1). Project64's
+    // database gives the game Counter Factor 3 (= CountPerOp 3), which avoids
+    // it: 6 cycles per instruction here.
+    { "NDQ", 6 },
 };
 
 struct IdleYield { const char *code; u32 pc, runQueue; };
@@ -506,17 +524,20 @@ void h64_apply_profile_flags(H64System *sys, u32 f)
     sys->options.gfxMaskToTile = (f & H64_GP_MASK_TO_TILE) != 0;
     if (f & H64_GP_FPU_NO_TRAPS) sys->cpu.fpuNoTraps = 1;
     sys->cpu.laxAlign64 = (f & H64_GP_LAX_ALIGN64) != 0;
+    sys->cpu.laxAlign = 0;
     sys->cpu.noOvTrap = (f & H64_GP_NO_OV_TRAP) != 0;
     if (!sys->options.strictCpu)
     {
         // ROM hacks are made on PC emulators (Project64, mupen64plus) that
         // let through what stops the console: a ROM DMA from an odd address,
-        // FPU exceptions, doubleword accesses 4 bytes off, integer overflows.
+        // FPU exceptions, doubleword accesses 4 bytes off, halfword and word
+        // accesses off alignment, integer overflows.
         // Games made for the console never do these (they would stop there),
         // so every game gets that tolerance; strictCpu keeps the console's way.
         sys->options.piOddCart = 1;
         sys->cpu.fpuNoTraps = 1;
         sys->cpu.laxAlign64 = 1;
+        sys->cpu.laxAlign = 1;
         sys->cpu.noOvTrap = 1;
     }
 }

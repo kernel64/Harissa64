@@ -16,3 +16,6 @@ dk64_camera|Donkey Kong 64 (U).zip|dk64_user1.h64s|7451||760|
 browser_art|-|-|0||0|browsersel=Madden NFL 2001 (U).zip;uilang=en
 # Mario Party 3 Winner's Wheel (GitHub issue #32): background strips with ALPHA_CVG_SEL
 i32_mp3|Mario Party 3 (U).zip|i32_mp3_s1.h64s|0||60|
+# Mario Tennis (GitHub issue #32): far line judge (64x64 cut-out drawn in software), ball glow (GPU screen blend)
+i32_tn1|Mario Tennis (U).zip|i32_tennis_s1.h64s|0||60|
+i32_tn2|Mario Tennis (U).zip|i32_tennis_s2.h64s|0||60|

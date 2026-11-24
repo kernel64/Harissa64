@@ -84,6 +84,7 @@ struct H64Cpu
     int fpuNoTraps;       // FCR31's enables raise no exception (mupen64plus's way: fast FPU, profile fpuNoTraps)
     int noOvTrap;         // profile: ADD/SUB/ADDI/DADD/DSUB/DADDI never raise the overflow exception (as mupen64plus, Project64)
     int laxAlign64;       // profile: a doubleword access 4 bytes off alignment is two word accesses, not an address error
+    int laxAlign;         // profile: a halfword or word access off alignment uses the aligned address, not an address error
     double jitFpMin[2];   // dynarec native FPU: smallest normal single and double
     u64 jitScratch;       // dynarec native FPU: FPSCR read-back
 

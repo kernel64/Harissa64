@@ -139,6 +139,11 @@ struct H64Options
                             // through the stencil (International Superstar Soccer 64's player shadows)
     int gfxSkipZImage;      // GPU renderer (game profile): rectangles and triangles drawn into a colour image at the depth
                             // image's address are not drawn (Mario Tennis's effect sprites: nothing read them)
+    int gfxSoftSprites;     // GPU renderer (game profile): drawing into 16-bit colour images at most 64 pixels wide done
+                            // by the software RDP with the depth test, depth clears also written to memory, and (with
+                            // gfxSkipZImage) drawing into the depth image's memory done in software instead of skipped
+    int gfxScreenBlend;     // GPU renderer (game profile): 2 cycles (1 - T) * COMBINED + T with T the frame behind the
+                            // pixel (loaded from the colour image) blended by the GPU (Mario Tennis's ball glow)
     int gfxViLineStart;     // GPU renderer (game profile): among the frame slots holding the VI origin, the one where it
                             // falls at the start of a line (NBA in the Zone 2000's two frames side by side in one image)
     int viIntrLine0;        // game profile: the VI interrupt fires when a field starts (half-line 0), whatever

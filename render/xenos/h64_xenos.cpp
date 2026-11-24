@@ -167,6 +167,21 @@ struct Xenos
     // The same keys with the combined alpha replaced by full coverage (ALPHA_CVG_SEL, see setup_combined).
     std::map<u64, IDirect3DPixelShader9 *> shadersCvg;
     int alphaCvg;   // the next combiner_shader: alpha = coverage (1.0)
+    // Profile gfxScreenBlend: the same keys with the second cycle's
+    // (1 - T) * COMBINED + T left to the GPU's blender (see setup_combined).
+    std::map<u64, IDirect3DPixelShader9 *> shadersScreen;
+    std::map<u64, int> shaderT1Screen;
+    int screenBlend;   // the next combiner_shader: such a shader
+    int frameTmem;     // TMEM offset of the last load from the colour image itself (-1: none)
+    // Profile gfxScreenBlend: the last rectangle drawn into the depth image's
+    // memory (Mario Tennis's glow mask), not drawn but kept with the state and
+    // TMEM it had (maskSt), and where the last load from that memory went.
+    int maskValid;
+    u32 maskW[4];
+    u64 maskComb;
+    H64RdpState *maskSt, *maskTmp;
+    int maskTmem;
+    int forceScreen;   // setup_combined: screen blend whatever the combiner (draw_mask_screen)
     std::map<u64, int> shaderT1;   // per combiner shader: whether it samples t1 (unit 1)
     int usesT1;                    // the shader set by the last setup_combined
     // Texture LOD (mip-mapping): a chain of tiles (each half the previous)
@@ -762,19 +777,24 @@ static const char s_ps3PointSource[] =
 static IDirect3DPixelShader9 *combiner_shader(Xenos *x, u32 flags)
 {
     u64 key = (x->combineRaw & 0x00FFFFFFFFFFFFFFull) | ((u64)flags << 56);
-    std::map<u64, IDirect3DPixelShader9 *> &shaders = x->alphaCvg ? x->shadersCvg : x->shaders;
+    std::map<u64, IDirect3DPixelShader9 *> &shaders = x->screenBlend ? x->shadersScreen : x->alphaCvg ? x->shadersCvg : x->shaders;
+    std::map<u64, int> &t1map = x->screenBlend ? x->shaderT1Screen : x->shaderT1;
     std::map<u64, IDirect3DPixelShader9 *>::iterator it = shaders.find(key);
     // static: ~20 KB, too much for a worker thread's stack (one thread compiles shaders at a time)
     static char src[12288], c0[512], c1[512], dbg[256], texs[2048], lodsrc[6144];
     IDirect3DPixelShader9 *ps;
     if (it != shaders.end())
     {
-        x->usesT1 = x->shaderT1[key];
+        x->usesT1 = t1map[key];
         return it->second;
     }
     combiner_cycle(c0, sizeof(c0), &x->st->combiner[0], 0, !(flags & KEY_TWO_CYCLE));
     if (flags & KEY_TWO_CYCLE) combiner_cycle(c1, sizeof(c1), &x->st->combiner[1], 1, 1);
     else c1[0] = 0;
+    // Profile gfxScreenBlend: the second cycle's (1 - T) * COMBINED + T, T the
+    // frame behind the pixel, is done by the blender (src * (1 - dest) + dest):
+    // the shader gives the first cycle's result, clamped.
+    if (x->screenBlend) strcpy(c1, "  comb = saturate(comb);\n");
     // ALPHA_CVG_SEL without CVG_X_ALPHA: the RDP's alpha (blender, alpha
     // compare) is the pixel's coverage, full inside a primitive, whatever
     // the combiner gave (combiner_cycle1 in h64_rdp_render.cpp).
@@ -785,7 +805,7 @@ static IDirect3DPixelShader9 *combiner_shader(Xenos *x, u32 flags)
         if (n + 24 < sizeof(c0)) strcpy(last + n, "  comb.a = 1.0;\n");
     }
     x->usesT1 = strstr(c0, "t1.") || strstr(c1, "t1.");
-    x->shaderT1[key] = x->usesT1;
+    t1map[key] = x->usesT1;
     if (flags & KEY_LOD)
     {
         // The combiner's LOD fraction (misc.w, a constant) becomes the pixel's (lodv.w).
@@ -3246,6 +3266,20 @@ static void setup_combined(Xenos *x, int hasDepth, TexBinding *tb0, TexBinding *
         mipTex = get_mip_texture(x, tile, x->curLevels, lodMode == 1, &mipB, &mipN);
     ps = NULL;
     x->alphaCvg = (st->rasterFlags & (RS_ALPHA_CVG_SELECT | RS_CVG_TIMES_ALPHA)) == RS_ALPHA_CVG_SELECT;
+    // Profile gfxScreenBlend (Mario Tennis's ball glow): the second cycle
+    // computes (1 - T) * COMBINED + T (alpha: COMBINED) where T, its TEXEL0
+    // (texel 1), is the frame behind the pixel, loaded from the colour image
+    // itself. That is src * (1 - dest) + dest for the GPU's blender: no copy
+    // back of the frame, no texture of it (copy-backs are off for the game:
+    // the load read stale memory, a green trail).
+    x->screenBlend = x->forceScreen;
+    if (!x->screenBlend && x->sys->options.gfxScreenBlend && two && !x->alphaCvg && !mipTex && x->frameTmem >= 0)
+    {
+        const H64RdpCombiner *c1 = &st->combiner[1];
+        if (c1->rgbMulAdd == 6 && c1->rgbMulSub == 1 && c1->rgbMul == 0 && c1->rgbAdd == 1 &&
+            c1->aMulAdd == c1->aMulSub && c1->aAdd == 0 && st->tiles[tile1_of(x, tile)].offset == (u32)x->frameTmem)
+            x->screenBlend = 1;
+    }
     if (mipTex)
     {
         ps = combiner_shader(x, flags | KEY_LOD |
@@ -3326,6 +3360,13 @@ static void setup_combined(Xenos *x, int hasDepth, TexBinding *tb0, TexBinding *
         }
     }
     set_blend(x, two ? 1 : 0);
+    if (x->screenBlend)
+    {
+        x->dev->SetRenderState(D3DRS_ALPHABLENDENABLE, TRUE);
+        x->dev->SetRenderState(D3DRS_SRCBLEND, D3DBLEND_INVDESTCOLOR);
+        x->dev->SetRenderState(D3DRS_DESTBLEND, D3DBLEND_ONE);
+        x->screenBlend = 0;   // the next combiner_shader decides again
+    }
     set_depth(x, hasDepth);
     set_alpha_test(x);
     set_scissor(x, x->rtW / fbw, x->rtH / fbh);
@@ -3411,8 +3452,14 @@ static void xenos_triangle(void *user, const H64RenderVertex *a, const H64Render
     const H64RdpTile *t0 = &st->tiles[tile & 7], *t1 = &st->tiles[tile1_of(x, tile)];
     XVtx *q;
     int i, persp = (st->rasterFlags & RS_PERSPECTIVE) != 0, wsFull;
-    if (skip_zimage(x)) return;
-    if (x->sys->options.gfxSoft8bit && st->colorFmt == FB_I8)
+    // Profile gfxSoftSprites: the small 16-bit images are drawn in software
+    // (xenos_rdp), triangles too. Not the triangles into the depth image's
+    // memory: Mario Tennis draws big ones there in some shots (up to 90000
+    // pixels a frame, 100 ms in software) that nothing reads.
+    int sprite = x->sys->options.gfxSoftSprites && !skip_zimage(x) &&
+                 st->colorFmt == FB_RGBA5551 && st->colorWidth && st->colorWidth <= 64;
+    if (skip_zimage(x) && !sprite) return;
+    if ((x->sys->options.gfxSoft8bit && st->colorFmt == FB_I8) || sprite)
     {
         // Profile gfxSoft8bit: an HLE triangle into an 8-bit colour image goes
         // to the software RDP like the rectangles and fills (xenos_rdp), so the
@@ -4105,6 +4152,8 @@ static void xenos_reset(void *user)
     x->drewFrame = 1;
     x->loadHold = 1;
     x->loadOrigin = 0;
+    x->maskValid = 0;
+    x->maskTmem = x->frameTmem = -1;
 }
 
 // Profile gfxSkipZImage (Mario Tennis): ~50 times a frame it draws an effect's
@@ -4121,6 +4170,86 @@ static int skip_zimage(const Xenos *x)
 {
     const H64RdpState *st = x->st;
     return x->sys->options.gfxSkipZImage && (st->colorAddr & 0xFFFFFF) == (st->depthAddr & 0xFFFFFF);
+}
+
+// Profile gfxScreenBlend (Mario Tennis's ball glow): ~45 times a frame the
+// game draws a glow sprite (a scaled CI texture) into the depth image's memory
+// (the mask), loads the mask and the frame behind the glow, and draws
+// (1 - frame) * mask * prim alpha + frame there (setup_combined). Drawn by the
+// GPU, each mask switched colour images (two resolves and restores of the
+// 960x720 target: ~60 ms a frame); in software up to 45000 pixels a frame
+// (~100 ms on the console). Instead the mask rectangle is kept with its state
+// (mask_record) and, at the glow, drawn by the GPU straight into the frame,
+// moved to the glow's place, prim colour times the glow's prim alpha, the
+// glow's alpha compare, blended src * (1 - dest) + dest. The mask's combiner
+// is TEXEL0 * PRIM there, which makes that product right.
+static void mask_record(Xenos *x, const u32 *w)
+{
+    if (!x->maskSt) x->maskSt = new H64RdpState;
+    *x->maskSt = *x->st;
+    memcpy(x->maskW, w, sizeof(x->maskW));
+    x->maskComb = x->combineRaw;
+    x->maskValid = 1;
+}
+
+static void tex_rect(Xenos *x, const u32 *w, int flip);
+
+static int mask_composite(Xenos *x, const u32 *w, u32 op)
+{
+    const H64RdpState *st = x->st;
+    const H64RdpCombiner *c1 = &st->combiner[1];
+    u32 tile = (w[1] >> 24) & 7, cxl = (w[1] >> 12) & 0xFFF, cyl = w[1] & 0xFFF, cxh = (w[0] >> 12) & 0xFFF, cyh = w[0] & 0xFFF;
+    u32 mw[4], pa = st->primColor & 0xFF, prim, k;
+    H64RdpState *m;
+    if (!x->maskValid || op != 0x24 || x->maskTmem < 0 || x->frameTmem < 0 || !(st->rasterFlags & RS_MULTI_CYCLE)) return 0;
+    if (!(c1->rgbMulAdd == 6 && c1->rgbMulSub == 1 && c1->rgbMul == 0 && c1->rgbAdd == 1)) return 0;
+    if (st->tiles[tile].offset != (u32)x->maskTmem || st->tiles[tile1_of(x, tile)].offset != (u32)x->frameTmem) return 0;
+    if (w[2] != 0 || w[3] != 0x04000400u) return 0;   // the mask's pixels one to one from its corner
+    if ((x->maskW[0] >> 24 & 0x3F) != 0x24) return 0;
+    if (!x->maskTmp) x->maskTmp = new H64RdpState;
+    m = x->maskTmp;
+    *m = *x->maskSt;
+    // The frame's image, scissor (cut to the glow's rectangle), alpha compare.
+    m->colorAddr = st->colorAddr;
+    m->colorWidth = st->colorWidth;
+    m->colorFmt = st->colorFmt;
+    m->depthAddr = st->depthAddr;
+    m->loadRam = st->loadRam;
+    m->loadRamGen = st->loadRamGen;
+    m->scissorXlo = st->scissorXlo > cxl ? st->scissorXlo : cxl;
+    m->scissorYlo = st->scissorYlo > cyl ? st->scissorYlo : cyl;
+    m->scissorXhi = st->scissorXhi < cxh ? st->scissorXhi : cxh;
+    m->scissorYhi = st->scissorYhi < cyh ? st->scissorYhi : cyh;
+    m->rasterFlags = (m->rasterFlags & ~(u32)(RS_ALPHA_TEST | RS_ALPHA_TEST_DITHER)) |
+                     (st->rasterFlags & (RS_ALPHA_TEST | RS_ALPHA_TEST_DITHER));
+    m->depthBlendFlags &= ~(u32)(DB_DEPTH_TEST | DB_DEPTH_UPDATE);
+    m->blendColor = st->blendColor;
+    prim = m->primColor & 0xFF;
+    for (k = 8; k < 32; k += 8) prim |= ((((m->primColor >> k) & 0xFF) * pa + 127) / 255) << k;
+    m->primColor = prim;
+    // The mask rectangle moved by the glow's corner (10.2 units).
+    mw[0] = x->maskW[0] + (cxl << 12) + cyl;
+    mw[1] = x->maskW[1] + (cxl << 12) + cyl;
+    mw[2] = x->maskW[2];
+    mw[3] = x->maskW[3];
+    {
+        const H64RdpState *live = x->st;
+        u64 comb = x->combineRaw;
+        flush_batch(x);
+        x->st = m;
+        x->combineRaw = x->maskComb;
+        x->forceScreen = 1;
+        x->stateDirty = 1;
+        x->tmemGen++;   // tile memos: this TMEM, then the live one again
+        tex_rect(x, mw, 0);
+        flush_batch(x);
+        x->st = (H64RdpState *)live;
+        x->combineRaw = comb;
+        x->forceScreen = 0;
+        x->stateDirty = 1;
+        x->tmemGen++;
+    }
+    return 1;
 }
 
 static void xenos_rdp(void *user, const u64 *words, u32 count)
@@ -4159,6 +4288,23 @@ static void xenos_rdp(void *user, const u64 *words, u32 count)
         if (slot >= 0 && x->sys->options.gfxCopyBackSameWidth && x->st->texWidth != x->fb[slot].width) slot = -1;
         x->tmemDataGen++;
         x->fbLoad.valid = 0;
+        if (op != 0x30)
+        {
+            // Profile gfxScreenBlend: where the last load from the colour image itself went.
+            const H64RdpState *ls = x->st;
+            u32 ta = ls->texAddr & 0xFFFFFF, ca = ls->colorAddr & 0xFFFFFF, off = ls->tiles[(w[1] >> 24) & 7].offset;
+            if (ls->texSize == 2 && ls->colorFmt == FB_RGBA5551 && ls->texWidth == ls->colorWidth && ta >= ca &&
+                ta < ca + ls->colorWidth * 2 * 480)
+                x->frameTmem = (int)off;
+            else if ((int)off == x->frameTmem)
+                x->frameTmem = -1;
+            // ... and from the depth image's memory (the glow mask).
+            u32 da = ls->depthAddr & 0xFFFFFF;
+            if (ta >= da && ta < da + ls->texWidth * 2 * 64)
+                x->maskTmem = (int)off;
+            else if ((int)off == x->maskTmem)
+                x->maskTmem = -1;
+        }
         if (op != 0x30) fb_load(x, w, op == 0x33);
         u32 lo, n;
         load_range(x->st, w, op, &lo, &n);
@@ -4202,13 +4348,54 @@ static void xenos_rdp(void *user, const u64 *words, u32 count)
     // image, then draws the shadows into it as 8-bit.
     int smallFill = x->sys->options.gfxSoft8bit && op == 0x36 && (x->st->rasterFlags & RS_FILL) &&
                     x->st->colorFmt == FB_RGBA5551 && x->st->colorWidth && x->st->colorWidth <= 64;
-    if ((op == 0x24 || op == 0x25 || (op >= 0x08 && op <= 0x0F)) && skip_zimage(x))
+    int draws = op == 0x24 || op == 0x25 || op == 0x36 || (op >= 0x08 && op <= 0x0F);
+    if (x->sys->options.gfxScreenBlend && (op == 0x24 || op == 0x25))
+    {
+        if (skip_zimage(x))
+        {
+            mask_record(x, w);   // not drawn: draw_mask_screen draws it where the glow goes
+            x->stats.tRdp += h64_prof_now(x->sys) - tStart;
+            return;
+        }
+        if (mask_composite(x, w, op))
+        {
+            x->stats.tRdp += h64_prof_now(x->sys) - tStart;
+            return;
+        }
+    }
+    // Profile gfxSoftSprites: 16-bit images at most 64 wide (Mario Tennis's
+    // line judge, drawn there with its own depth clear, then used as a
+    // cut-out texture) and, with gfxSkipZImage, the sprites drawn into the
+    // depth image's memory are drawn in software into memory; depth clears
+    // also fill memory (sprite = 2: drawn by the GPU too).
+    int sprite = 0;
+    if (x->sys->options.gfxSoftSprites && draws)
+    {
+        if (skip_zimage(x))
+        {
+            // Small depth clears only (the glow mask: draw_mask_screen).
+            sprite = op == 0x36 ? 2 : 0;
+            // Only small depth clears (the judge's: 384 x 11): the frame's
+            // whole clear stays on the GPU alone.
+            if (op == 0x36)
+            {
+                u32 cw = (((w[0] >> 12) & 0xFFF) >> 2) - (((w[1] >> 12) & 0xFFF) >> 2) + 1;
+                u32 ch = ((w[0] & 0xFFF) >> 2) - ((w[1] & 0xFFF) >> 2) + 1;
+                if (cw * ch > 8192) sprite = 0;
+            }
+        }
+        // Triangles and fills only: the rectangles it draws into its 32-wide
+        // image copy pieces of the frame (memory without copy-backs), ~130 a
+        // frame for nothing.
+        else if (x->st->colorFmt == FB_RGBA5551 && x->st->colorWidth && x->st->colorWidth <= 64 && op != 0x24 && op != 0x25)
+            sprite = 1;
+    }
+    if ((op == 0x24 || op == 0x25 || (op >= 0x08 && op <= 0x0F)) && skip_zimage(x) && !sprite)
     {
         x->stats.tRdp += h64_prof_now(x->sys) - tStart;
         return;   // profile gfxSkipZImage: not drawn (skip_zimage)
     }
-    if (((x->sys->options.gfxSoft8bit && x->st->colorFmt == FB_I8) || tiny || smallFill) &&
-        (op == 0x24 || op == 0x25 || op == 0x36 || (op >= 0x08 && op <= 0x0F)))
+    if (((x->sys->options.gfxSoft8bit && x->st->colorFmt == FB_I8) || tiny || smallFill || sprite) && draws)
     {
         // (Profile gfxSoftTiny: the same for drawing within a scissor of at
         // most 16x16 pixels: Paper Mario draws each shaded palette as a 16x1
@@ -4219,7 +4406,7 @@ static void xenos_rdp(void *user, const u64 *words, u32 count)
         // loads of it copy nothing back. Yoshi's Story redraws its scenery
         // tiles so each frame while Yoshi moves.
         H64RdpState *st = x->sys->rdpState;
-        u32 lo = st->colorAddr & 0xFFFFFF, hi = lo + (st->colorWidth ? st->colorWidth : 320) * (tiny ? (st->scissorYhi >> 2) + 1 : 240) *
+        u32 lo = st->colorAddr & 0xFFFFFF, hi = lo + (st->colorWidth ? st->colorWidth : 320) * (tiny || sprite ? (st->scissorYhi >> 2) + 1 : 240) *
                                                (st->colorFmt == FB_RGBA8888 ? 4 : st->colorFmt >= FB_RGBA5551 ? 2 : 1);
         t0 = h64_prof_now(x->sys);
         st->softDraw = 1;
@@ -4231,8 +4418,10 @@ static void xenos_rdp(void *user, const u64 *words, u32 count)
             // memory holds an old one. Banjo-Tooie draws Banjo's shadow with
             // a decal depth test: tested against that, it came out as
             // scattered dots instead of his silhouette.
+            // (Profile gfxSoftSprites: a small image's own depth clear is in
+            // memory, so its depth test is kept; not in the depth image itself.)
             u32 db = st->depthBlendFlags;
-            if (!tiny) st->depthBlendFlags &= ~(u32)(DB_DEPTH_TEST | DB_DEPTH_UPDATE);
+            if (!tiny && !(sprite && !skip_zimage(x))) st->depthBlendFlags &= ~(u32)(DB_DEPTH_TEST | DB_DEPTH_UPDATE);
             h64_rdp_command(x->sys, words, count);
             st->depthBlendFlags = db;
         }
@@ -4249,7 +4438,7 @@ static void xenos_rdp(void *user, const u64 *words, u32 count)
         x->stats.tState += h64_prof_now(x->sys) - t0;
         // A small 16-bit fill also clears the GPU's image as before (the
         // game may draw there with the GPU too).
-        if (!smallFill || x->debug == 21)   // xenosdebug=21: software only (measure)
+        if ((!smallFill && sprite != 2) || x->debug == 21)   // xenosdebug=21: software only (measure)
         {
             x->stats.tRdp += h64_prof_now(x->sys) - tStart;
             return;
@@ -4769,6 +4958,12 @@ H64Renderer *h64_xenos_create(H64System *sys, IDirect3DDevice9 *dev)
     sys->options.rdpStateOnly = 1;
     x->st = h64_rdp_state(sys);
     x->combineRaw = 0;
+    x->screenBlend = 0;
+    x->frameTmem = -1;
+    x->maskValid = 0;
+    x->maskSt = x->maskTmp = NULL;
+    x->maskTmem = -1;
+    x->forceScreen = 0;
     x->curLevels = x->batchLevels = 1;
     x->mipWarned = 0;
     x->mipRejectLogs = 0;
@@ -4962,6 +5157,8 @@ void h64_xenos_free(H64Renderer *r)
         if (it->second) it->second->Release();
     for (it = x->shadersCvg.begin(); it != x->shadersCvg.end(); ++it)
         if (it->second) it->second->Release();
+    for (it = x->shadersScreen.begin(); it != x->shadersScreen.end(); ++it)
+        if (it->second) it->second->Release();
     for (i = 0; i < FB_SLOTS; i++)
     {
         if (x->fb[i].tex) x->fb[i].tex->Release();
@@ -4996,6 +5193,8 @@ void h64_xenos_free(H64Renderer *r)
     if (x->backBuffer) x->backBuffer->Release();
     x->sys->options.rdpStateOnly = 0;
     free(x->ramShadow);
+    delete x->maskSt;
+    delete x->maskTmp;
     delete x;
 }
 
@@ -5242,6 +5441,8 @@ void h64_xenos_set_debug(H64Renderer *r, int mode)
     x->shaders.clear();   // leaks the compiled shaders: debug only
     x->shadersCvg.clear();
     x->shaderT1.clear();
+    x->shadersScreen.clear();
+    x->shaderT1Screen.clear();
 }
 
 void h64_xenos_stats(H64Renderer *r, H64XenosStats *out, int reset)
