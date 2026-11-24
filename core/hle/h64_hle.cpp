@@ -178,6 +178,8 @@ static ucode_func_t try_audio_task_detection(struct hle_t *hle)
             v = *dram_u32(hle, ucode_data + 0x28);
             switch(v)
             {
+            case 0x1e101320: /* rewritten standard ABI in SM64 ROM hacks (Mario Adventure 2): same commands,
+                                same sound as its LLE (Harissa64: correlation 0.994 over 15 s) */
             case 0x1e24138c: /* audio ABI (most common) */
                 return &alist_process_audio;
             case 0x1dc8138c: /* GoldenEye */
