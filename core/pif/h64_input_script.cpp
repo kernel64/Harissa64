@@ -21,6 +21,7 @@ int h64_input_script_parse(H64InputScript *s, const char *script)
         int n = 0;
         unsigned i;
         memset(e, 0, sizeof(*e));
+        if (p[0] >= '1' && p[0] <= '4' && p[1] == ':') { e->port = p[0] - '1'; p += 2; }
         while (*p && *p != '@' && *p != '=' && n < 15) name[n++] = *p++;
         name[n] = 0;
         if (*p == '=') { e->axis = name[0] == 'X' ? 1 : 2; e->value = (int)strtol(p + 1, (char **)&p, 10); }
@@ -32,6 +33,7 @@ int h64_input_script_parse(H64InputScript *s, const char *script)
         e->first = e->last = (u32)strtoul(p + 1, (char **)&p, 10);
         if (*p == '-') e->last = (u32)strtoul(p + 1, (char **)&p, 10);
         if (*p == ',') p++;
+        s->ports |= 1u | (1u << e->port);
         s->count++;
     }
     return 0;
@@ -45,13 +47,19 @@ void h64_input_script_apply(const H64InputScript *s, H64System *sys)
 void h64_input_script_apply_at(const H64InputScript *s, H64System *sys, u32 frame)
 {
     int i;
-    sys->pad[0].buttons = 0;
-    sys->pad[0].x = sys->pad[0].y = 0;
+    for (i = 0; i < 4; i++)
+        if (i == 0 || ((s->ports >> i) & 1))
+        {
+            sys->pad[i].buttons = 0;
+            sys->pad[i].x = sys->pad[i].y = 0;
+        }
+    sys->padMask |= s->ports & ~1u;
     for (i = 0; i < s->count; i++)
         if (frame >= s->events[i].first && frame <= s->events[i].last)
         {
-            sys->pad[0].buttons |= s->events[i].buttons;
-            if (s->events[i].axis == 1) sys->pad[0].x = (s8)s->events[i].value;
-            if (s->events[i].axis == 2) sys->pad[0].y = (s8)s->events[i].value;
+            H64Pad *pad = &sys->pad[s->events[i].port];
+            pad->buttons |= s->events[i].buttons;
+            if (s->events[i].axis == 1) pad->x = (s8)s->events[i].value;
+            if (s->events[i].axis == 2) pad->y = (s8)s->events[i].value;
         }
 }

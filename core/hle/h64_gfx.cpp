@@ -597,7 +597,11 @@ static void detect_ucode(H64Gfx *g, GfxUcode *u)
         static const struct { u32 crc; int type, rare, noNear; const char *name; } known[] = {
             { 0xD17906E2u, UC_F3D, RARE_NONE, 2, "F3DBETA (Wave Race 64 (U))" },
             { 0x94C4C833u, UC_F3D, RARE_NONE, 2, "F3DBETA (Shadows of the Empire)" },
-            { 0x302BCA09u, UC_F3D, RARE_GOLDEN, 0, "GoldenEye" },
+            // GoldenEye: no near-plane clipping (as GLideN64, which tests F3D vertices on w only): the
+            // multiplayer character portraits are drawn orthographic with z down to -1.7 w; cut at
+            // z = -w, player 1's row vanished and player 2's kept a strip (GitHub issue #33). The LLE
+            // microcode draws them whole; 3D views stay the same within shading rounding.
+            { 0x302BCA09u, UC_F3D, RARE_GOLDEN, 1, "GoldenEye" },
             { 0x1C4F7869u, UC_F3D, RARE_PD, 0, "Perfect Dark" },
             { 0x6E6FC893u, UC_F3D, RARE_DKR, 0, "Diddy Kong Racing" },
             { 0x8D91244Fu, UC_F3D, RARE_DKR, 0, "Diddy Kong Racing" },

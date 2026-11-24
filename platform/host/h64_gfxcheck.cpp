@@ -197,6 +197,32 @@ static void state_sets(const std::vector<u64> &v, std::map<u32, std::set<u64> > 
     }
 }
 
+// Both command streams of a task that differs, one command a line
+// (taskN_lle.txt / taskN_hle.txt in the output folder), for a diff.
+static void dump_stream(const std::vector<u64> &v, const char *path)
+{
+    FILE *f = fopen(path, "w");
+    size_t i = 0;
+    if (!f) return;
+    while (i < v.size())
+    {
+        u32 n = (u32)v[i], k;
+        for (k = 0; k < n; k++) fprintf(f, "%s%016llX", k ? " " : "", (unsigned long long)v[i + 1 + k]);
+        fputc('\n', f);
+        i += 1 + n;
+    }
+    fclose(f);
+}
+
+static void dump_streams(u32 task)
+{
+    char path[1024];
+    snprintf(path, sizeof(path), "%s/task%05u_lle.txt", s_chk.dir.c_str(), task);
+    dump_stream(s_chk.lle, path);
+    snprintf(path, sizeof(path), "%s/task%05u_hle.txt", s_chk.dir.c_str(), task);
+    dump_stream(s_chk.hle, path);
+}
+
 static void report_states(void)
 {
     std::map<u32, std::set<u64> > a, b;
@@ -292,6 +318,7 @@ static void task_end(H64System *sys)
             printf("[gfxcheck] task %u (VI %u): LLE %u words, HLE %u words\n", task, frame,
                    (u32)s_chk.lle.size(), (u32)s_chk.hle.size());
             report_states();
+            dump_streams(task);
         }
         taskBad = 1;
         printf("  color %06X %ux%u %u-bit: %.2f%% pixels 4+ steps apart (%.2f%% 2+), hist 0:%u 1:%u 2-3:%u 4-7:%u 8-15:%u 16+:%u\n",

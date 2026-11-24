@@ -19,3 +19,6 @@ i32_mp3|Mario Party 3 (U).zip|i32_mp3_s1.h64s|0||60|
 # Mario Tennis (GitHub issue #32): far line judge (64x64 cut-out drawn in software), ball glow (GPU screen blend)
 i32_tn1|Mario Tennis (U).zip|i32_tennis_s1.h64s|0||60|
 i32_tn2|Mario Tennis (U).zip|i32_tennis_s2.h64s|0||60|
+# GoldenEye 2 players (GitHub issue #33): character portraits (graphics HLE near clipping), both players armed
+i33_gecs|GoldenEye 007 (U).zip|ge_charsel.h64s|0||60|
+i33_gearmed|GoldenEye 007 (U).zip|ge_2p_armed.h64s|0||60|

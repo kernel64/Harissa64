@@ -1596,7 +1596,7 @@ static int RunGame(IDirect3DDevice9 *dev, Config *c, const char *romPath)
                 seen = now;
             }
             // The plugged ports, for the games' controller probes (osContInit).
-            sys->padMask = 1;
+            sys->padMask = s_script ? (s_script->ports | 1u) : 1u;
             if (!s_script)
                 for (k = 0; k < 3; k++) if (s_padsMoreValid[k]) sys->padMask |= 2u << k;
         }

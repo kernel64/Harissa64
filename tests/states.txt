@@ -54,3 +54,5 @@ rs_issue31|Star Wars - Rogue Squadron (U) (M3).zip|rs_issue31.h64s|120|
 kirby_minigame|Kirby 64 - The Crystal Shards (U).zip|kirby_mg1.h64s|120|
 kirby_select|Kirby 64 - The Crystal Shards (U).zip|kirby_mg2.h64s|120|
 ssf2t_fight1|SSF2T 64.z64|ssf2t_fight1.h64s|120|
+ge_charsel|GoldenEye 007 (U).zip|ge_charsel.h64s|120|
+ge_2p_armed|GoldenEye 007 (U).zip|ge_2p_armed.h64s|120|
