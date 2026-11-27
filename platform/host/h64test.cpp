@@ -917,6 +917,18 @@ static int run_rom(const char *path, int argc, char **argv, int first)
     sys->options.hleGfx = hleGfx;
     sys->options.rspNoLoopSkip = noRspLoopSkip;
     if (noDpcMerge) sys->options.dpcMerge = noDpcMerge < 0;   // --no-dpc-merge / --dpc-merge (A/B)
+    if (ref)
+    {
+        // --lockstep: the reference runs with the same settings, the game
+        // profile included (HLE microcodes, CPU tolerances). Without it,
+        // Yoshi's Story's S2DEX tasks went to the LLE RSP in the reference
+        // only and ended at another time: a false divergence.
+        ref->options = sys->options;
+        ref->cpu.fpuNoTraps = sys->cpu.fpuNoTraps;
+        ref->cpu.laxAlign = sys->cpu.laxAlign;
+        ref->cpu.laxAlign64 = sys->cpu.laxAlign64;
+        ref->cpu.noOvTrap = sys->cpu.noOvTrap;
+    }
     if (asyncCycles)
     {
         sys->asyncStart = async_start;
