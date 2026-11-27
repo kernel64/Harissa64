@@ -82,8 +82,12 @@ struct H64DpcAsync
     H64DpcBatch batch[2];
     u32 next;
     std::vector<u32> ranges;   // start, end pairs to copy into the snapshot
-    // Merged batches
-    int pending;               // batch[next & 1] collects batches, not yet submitted
+    // Merged batches: their own ring of jobs (rdpq ends a few jobs a frame
+    // with SYNC_FULL: with two slots the CPU waited for the previous frame's
+    // job at each frame start, so CPU and RDP ran in turn again)
+    H64DpcBatch mb[8];
+    u32 mnext;
+    int pending;               // mb[mnext & 7] collects batches, not yet submitted
     std::vector<u64> words;    // the batch being parsed
     u8 *workSnap;              // RDRAM-sized, the worker's: each batch's ranges written before it runs
     u32 timgAddr, timgWidth, timgSize;
@@ -202,15 +206,17 @@ static H64DpcAsync *dpc_async(H64System *sys)
         a->timgAddr = a->timgWidth = a->timgSize = 0;
         a->timgKnown = 0;
         for (k = 0; k < 2; k++) { a->batch[k].sys = sys; a->batch[k].snap = 0; a->batch[k].queued = 0; }
+        for (k = 0; k < 8; k++) { a->mb[k].sys = sys; a->mb[k].snap = 0; a->mb[k].queued = 0; }
+        a->mnext = 0;
     }
     return a;
 }
 
 static void dpc_submit(H64System *sys, H64DpcAsync *a)
 {
-    H64DpcBatch *b = &a->batch[a->next & 1];
+    H64DpcBatch *b = &a->mb[a->mnext & 7];
     a->pending = 0;
-    a->next++;
+    a->mnext++;
     if (!sys->asyncStart || !sys->asyncWaitTicket)   // the workers stopped: run it here
     {
         dpc_merged_job(b);
@@ -285,7 +291,7 @@ static void run_commands_merged(H64System *sys)
         run_batch(sys, a->words);
         return;
     }
-    b = &a->batch[a->next & 1];
+    b = &a->mb[a->mnext & 7];
     if (!a->pending)
     {
         // The slot's previous job may still read its words and data.
