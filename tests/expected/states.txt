@@ -14,6 +14,8 @@ cv64_user4|render=F6C262A4 cpu=91E0D7CB ram=B638C7C6
 dk64_user1|render=D82C1A05 cpu=6F1BC284 ram=E7FB14B0
 dkr_island|render=B01A6793 cpu=18BD8941 ram=5B2633EE
 drmario|render=E3905D45 cpu=F22763ED ram=BD428CB2
+f3x_ma2|render=8CACD8E3 cpu=58525DF7 ram=83828E8A
+f3x_rtyi|render=B1B131D8 cpu=003A2F03 ram=E3AFADB9
 ge_2p|render=23C3F722 cpu=58F223EF ram=5877ADC4
 ge_2p_armed|render=4E2406A3 cpu=042DD79D ram=ACDB3498
 ge_charsel|render=E1DF241D cpu=4BFA4E6B ram=D330B7EE

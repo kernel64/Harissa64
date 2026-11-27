@@ -75,7 +75,12 @@ struct GfxUcode
     int combineH;// F3DEX2 2.0xH (Pokemon Snap...): G_SPECIAL_1 combines the matrices, not a counted list
     int beta;    // F3DBETA (Wave Race 64 (U), Shadows of the Empire): F3D with vertex indices * 5, G_TRI2 at 0xB1,
                  // RDPHALF_1/2 at 0xB3/0xB2, G_PERSPNORM at 0xB4 (GLideN64 F3DBETA.cpp)
+    int f3x;     // F3DEX3 (Sauraen's, SM64 ROM hacks): F3DX_* build, see run_f3dex3
 };
+
+// F3DEX3 builds, told apart by the CRC of their code (their names do not
+// separate the GBI revisions; forks keep the names).
+enum { F3DX_NONE = 0, F3DX_A_LATE, F3DX_AGLAB2 };
 
 struct GfxVtx
 {
@@ -180,6 +185,9 @@ struct H64Gfx
     float lightDir[10][3];
     int numLights;
     float lookat[2][3];
+    u8 f3xLt[0x100];               // F3DEX3: its light block (camera, lookat, 16-byte lights, ambient after them)
+    u8 f3xFx[0x20];                // F3DEX3: G_MW_FX parameters
+    float f3xAlCol[3];             // F3DEX3 (aglab2's): G_ALIGHT's colour
     u32 dmaIo;                     // G_DMA_IO's address (F3DFLX: the alpha table is at +128)
     u32 amOrg, amScale0, amScale1; // F3DAM: G_TEXTURE's w1, G_MW_FOG offsets 0x0C and 0x10 (see load_vertices)
     float vscale[4], vtrans[4];
@@ -590,6 +598,7 @@ static void detect_ucode(H64Gfx *g, GfxUcode *u)
     u->cullOne = 0;
     u->combineH = 0;
     u->beta = 0;
+    u->f3x = F3DX_NONE;
     u->rare = RARE_NONE;
     {
         // CRC-32 of the first 4 KB of code as GLideN64 computes it (its
@@ -634,6 +643,18 @@ static void detect_ucode(H64Gfx *g, GfxUcode *u)
             H64_INFO("[gfx] microcode at %06X: Boss Game Studios' ZSort", u->start);
             return;
         }
+        // F3DEX3 (HackerN64/F3DEX3 by Sauraen): only builds checked against
+        // their LLE run. Others go to the LLE RSP: the name does not tell the
+        // GBI revisions apart (Y axis, Z scale, opcodes).
+        if (crc == 0x8833A34Cu || crc == 0xF7A118A1u)
+        {
+            u->type = UC_F3DEX2;
+            u->noNear = 1;   // no near or far clipping, only the camera plane
+            u->f3x = crc == 0x8833A34Cu ? F3DX_A_LATE : F3DX_AGLAB2;
+            H64_INFO("[gfx] microcode at %06X: CRC %08X, F3DEX3 (%s)", u->start, crc,
+                     u->f3x == F3DX_A_LATE ? "BrZ_LVP_NOC, late 2024" : "aglab2's LVP_BrZ_NOC_B");
+            return;
+        }
         for (k = 0; k < sizeof(known) / sizeof(known[0]); k++)
             if (known[k].crc == crc)
             {
@@ -648,6 +669,14 @@ static void detect_ucode(H64Gfx *g, GfxUcode *u)
     if (n > 2048) n = 2048;
     for (i = 0; i < n; i++) data[i] = (char)rd8(g, u->dstart + i);
     data[n] = 0;
+    if (n > 0x140 && !strncmp(data + 0x138, "F3DEX3", 6))
+    {
+        char name[72];
+        for (i = 0; i < 71 && data[0x138 + i] > 0x0A; i++) name[i] = data[0x138 + i];
+        name[i] = 0;
+        H64_INFO("[gfx] microcode \"%s\" at %06X: CRC %08X, F3DEX3 build not known (LLE)", name, u->start, u->crc);
+        return;
+    }
     for (i = 0; i + 3 < n; i++)
     {
         char str[256];
@@ -744,7 +773,7 @@ static void detect_ucode(H64Gfx *g, GfxUcode *u)
             {
                 u->type = o->type; u->zex = o->zex; u->noNear = o->noNear; u->rare = o->rare;
                 u->cull40 = o->cull40; u->flx = o->flx; u->s2v103 = o->s2v103; u->am = o->am; u->line = o->line;
-                u->combineH = o->combineH; u->beta = o->beta;
+                u->combineH = o->combineH; u->beta = o->beta; u->f3x = o->f3x;
                 u->omInit = o->omInit; u->cullOne = o->cullOne;
                 H64_INFO("[gfx] microcode at %06X (data %06X): same code as the one at %06X", u->start, u->dstart, o->start);
                 return;
@@ -820,6 +849,28 @@ static void to_model_dir(const float m[4][4], const float d[3], float out[3])
     out[0] = x;
     out[1] = y;
     out[2] = z;
+}
+
+// F3DEX3: a light or lookat direction (s8 components) into model space as its
+// microcode does it: (dir << 8) times M's 3x3 saturates each component to
+// s16 and the sum of their squares to 0x7FFFFFFF before the normalisation.
+// With M scaled by more than ~1.7 (Mario Adventure 2's menus: x2.67) the
+// lights come out up to sqrt(1.5) stronger than a true unit vector gives.
+static void f3x_model_dir(const float m[4][4], const float d[3], float out[3])
+{
+    double v[3], sum = 0;
+    int i;
+    for (i = 0; i < 3; i++)
+    {
+        double x = (m[i][0] * d[0] + m[i][1] * d[1] + m[i][2] * d[2]) * 256.0;
+        if (x > 32767.0) x = 32767.0;
+        if (x < -32768.0) x = -32768.0;
+        v[i] = x;
+        sum += x * x;
+    }
+    if (sum > 2147483647.0) sum = 2147483647.0;
+    sum = sum > 0 ? 1.0 / sqrt(sum) : 0;
+    for (i = 0; i < 3; i++) out[i] = (float)(v[i] * sum);
 }
 
 // Vertex formats: the standard 16-byte Vtx; Perfect Dark's 12-byte vertex with
@@ -1033,7 +1084,10 @@ static void load_vertices_body(H64Gfx *g, u32 phys, u32 n, u32 v0, int fmt)
     float ldir[10][3], look[2][3], lc[10][3], m[4][4];
     float texS = g->texScaleS, texT = g->texScaleT, fogMul = g->fogMul, fogOff = g->fogOff, cr = g->clipRatio;
     int l, lighting = (gm & GM_LIGHTING) && fmt != VF_DKR, cbfd = (gm & GM_LIGHTING) && fmt == VF_CBFD;
-    int billboard = fmt == VF_DKR && g->billboard, nLights = g->numLights, noNear = g->uc->noNear;
+    int billboard = fmt == VF_DKR && g->billboard, nLights = g->numLights, noNear = g->uc->noNear, f3x = g->uc->f3x;
+    // aglab2's F3DEX3: G_ALIGHT blends every vertex colour towards a colour.
+    float alA1 = 0, alA2 = 0, alR = 0, alG = 0, alB = 0;
+    int alight = f3x == F3DX_AGLAB2 && g->f3xFx[0x0E] != 0;
     float vs0 = g->vscale[0], vs1 = g->vscale[1], vs2 = g->vscale[2], vt0 = g->vtrans[0], vt1 = g->vtrans[1], vt2 = g->vtrans[2];
     u32 vpGen = g->vpGen;
 #if defined(_XBOX)
@@ -1044,7 +1098,18 @@ static void load_vertices_body(H64Gfx *g, u32 phys, u32 n, u32 v0, int fmt)
     if (v0 + n > GFX_VTX_MAX) n = GFX_VTX_MAX - v0;
     update_combined(g);
     memcpy(m, g->combined, sizeof(m));
-    if (gm & GM_LIGHTING)
+    if (alight)
+    {
+        u32 a2 = (u32)g->f3xFx[0x0E] << 8 | g->f3xFx[0x0F], a1 = (u32)g->f3xFx[0x0C] << 8 | g->f3xFx[0x0D];
+        alA1 = (float)a1 / 65536.0f;
+        alA2 = (float)a2 / 65536.0f;
+        alR = g->f3xAlCol[0] * alA2;
+        alG = g->f3xAlCol[1] * alA2;
+        alB = g->f3xAlCol[2] * alA2;
+    }
+    if ((gm & GM_LIGHTING) && f3x)
+        for (l = 0; l < nLights && l < 8; l++) f3x_model_dir(g->mv[g->mvi], g->lightDir[l], ldir[l]);
+    else if (gm & GM_LIGHTING)
         for (l = 0; l < nLights && l < 8; l++) to_model_dir(g->mv[g->mvi], g->lightDir[l], ldir[l]);
     if (cbfd)
         for (l = 0; l < 10; l++)
@@ -1056,7 +1121,12 @@ static void load_vertices_body(H64Gfx *g, u32 phys, u32 n, u32 v0, int fmt)
 #if defined(_XBOX)
     if (cbfd) cbfd_prepare(g, ldir, lc, &cvec);
 #endif
-    if (gm & GM_TEXGEN)
+    if ((gm & GM_TEXGEN) && f3x)
+    {
+        f3x_model_dir(g->mv[g->mvi], g->lookat[0], look[0]);
+        f3x_model_dir(g->mv[g->mvi], g->lookat[1], look[1]);
+    }
+    else if (gm & GM_TEXGEN)
     {
         to_model_dir(g->mv[g->mvi], g->lookat[0], look[0]);
         to_model_dir(g->mv[g->mvi], g->lookat[1], look[1]);
@@ -1188,6 +1258,12 @@ static void load_vertices_body(H64Gfx *g, u32 phys, u32 n, u32 v0, int fmt)
                 t = (ty + 1.0f) * 512.0f * 32.0f;
             }
         }
+        if (alight)
+        {
+            r = r * alA1 + alR;
+            gg = gg * alA1 + alG;
+            b = b * alA1 + alB;
+        }
         if ((gm & GM_FOG) && w > 0)
         {
             float f = z / w * fogMul + fogOff;
@@ -1218,6 +1294,7 @@ static void load_vertices_body(H64Gfx *g, u32 phys, u32 n, u32 v0, int fmt)
             v->px = sx;
             v->py = sy;
             v->pz = (vt2 + vs2 * z * iw) * 32.0f;
+            if (f3x && v->pz < 0) v->pz = 0;
             v->iw = iw;
             if (sx >= -1000.0f && sx <= 2000.0f && sy >= -1000.0f && sy <= 2000.0f) v->projGen = vpGen;
         }
@@ -1312,6 +1389,7 @@ static void project_iw(H64Gfx *g, const ClipVtx *c, float iw, H64RenderVertex *o
     // Kokiri paths, decals on the ground, failed their depth test at some
     // camera angles). The triangle setup saturates to its s15.16 range.
     z = (g->vtrans[2] + g->vscale[2] * c->z * iw) * 32.0f;
+    if (g->uc->f3x && z < 0) z = 0;   // F3DEX3 clamps each vertex's Z to >= 0
     o->z = z;
     o->invw = iw;
     o->r = c->r;
@@ -1394,7 +1472,7 @@ static void triangle_body(H64Gfx *g, u32 i0, u32 i1, u32 i2)
             const GfxVtx *s = v[k];
             cv = (gm & GM_SMOOTH) ? s : v[0];
             o->x = s->px; o->y = s->py; o->z = s->pz; o->invw = s->iw;
-            o->r = cv->r; o->g = cv->g; o->b = cv->b; o->a = cv->a;
+            o->r = cv->r; o->g = cv->g; o->b = cv->b; o->a = g->uc->f3x ? s->a : cv->a;   // F3DEX3: flat keeps each alpha
             o->s = s->s * st_scale(g, s); o->t = s->t * st_scale(g, s);
         }
         return;
@@ -1426,7 +1504,7 @@ static void triangle_body(H64Gfx *g, u32 i0, u32 i1, u32 i2)
             poly[0][k].r = poly[0][0].r;
             poly[0][k].g = poly[0][0].g;
             poly[0][k].b = poly[0][0].b;
-            poly[0][k].a = poly[0][0].a;
+            if (!g->uc->f3x) poly[0][k].a = poly[0][0].a;
         }
     if (!needClip)
     {
@@ -2464,6 +2542,237 @@ static void run_f3dex2(H64Gfx *g, u32 w0, u32 w1)
         if (cmd >= 0xC0) rdp_passthrough(g, w0, w1);
         else if (!(g->warned & 4)) { H64_WARN("[gfx] F3DEX2 command %02X not handled", cmd); g->warned |= 4; }
         break;
+    }
+}
+
+// ---- F3DEX3 (HackerN64/F3DEX3 by Sauraen; behaviour reimplemented from its
+// documentation and source, which keep Nintendo's F3DEX2 at their base: no
+// code copied). Two builds, from SM64 ROM hacks:
+//   F3DX_A_LATE: F3DEX3_BrZ_LVP_NOC of late 2024 (Return to Yoshi's Island);
+//   F3DX_AGLAB2: aglab2's cut-down fork, F3DEX3_LVP_BrZ_NOC_B (Mario Adventure 2).
+// The model matrix M and view-projection VP map to F3DEX2's model-view and
+// projection; lighting uses M (as F3DEX2's model-view, which holds M in these
+// games). What differs from F3DEX2: the viewport (Y scale arrives negated, Z
+// scale x1 instead of x32), 16-byte lights with the ambient after them,
+// G_MW_NUMLIGHT/LIGHTCOL encodings, matrix and movemem indices, no clip
+// ratio (2) and no near plane, flat shading keeps each vertex's alpha,
+// triangle strips/fans (A) or snakes (aglab2), G_RELSEGMENT, G_LIGHTTORDP,
+// G_MEMSET, aglab2's G_ALIGHT.
+static void f3x_lights(H64Gfx *g)
+{
+    const u8 *b = g->f3xLt;
+    int n = g->numLights, i, k;
+    for (i = 0; i <= n; i++)
+    {
+        const u8 *l = b + 0x10 + i * 0x10;   // light i; i == n: the ambient light
+        for (k = 0; k < 3; k++)
+        {
+            g->lightCol[i][k] = s_u8f[l[k]];
+            g->lightDir[i][k] = i < n ? s_s8f[l[8 + k]] : 0.0f;
+        }
+    }
+    for (i = 0; i < 2; i++)   // both lookat directions, 4 bytes each at +8
+    {
+        g->lookat[i][0] = s_s8f[b[8 + i * 4]];   // raw: f3x_model_dir transforms and normalises them
+        g->lookat[i][1] = s_s8f[b[9 + i * 4]];
+        g->lookat[i][2] = s_s8f[b[10 + i * 4]];
+    }
+}
+
+static void f3x_task_start(H64Gfx *g)
+{
+    static const u8 fx[0x20] = { 0xFF, 0xFF, 0xA0, 0x00, 0x00, 0x00, 0xFF, 0xFF, 0x44, 0xD3, 0x6C, 0xB3 };
+    memset(g->f3xLt, 0, sizeof(g->f3xLt));
+    memcpy(g->f3xFx, fx, sizeof(fx));
+    g->f3xAlCol[0] = 255.0f; g->f3xAlCol[1] = 165.0f; g->f3xAlCol[2] = 0.0f;   // aglab2's default (off: alpha 2 = 0)
+    g->numLights = 0;
+    f3x_lights(g);
+}
+
+static void f3x_viewport(H64Gfx *g, u32 addr)
+{
+    set_viewport(g, addr);
+    g->vscale[1] = -g->vscale[1];   // given negated: the microcode no longer negates Y
+    g->vscale[2] /= 32.0f;          // Z scale x1 (G_NEW_MAXZ 0x7FFF): the projection multiplies by 32
+    g->vtrans[2] /= 32.0f;
+}
+
+// G_BRANCH_WZ (BrZ): branch when the vertex's screen Z (16.16, F3DEX3 units)
+// is below w1.
+static void f3x_branch_z(H64Gfx *g, u32 w0, u32 w1)
+{
+    u32 n = (w0 & 0xFF) >> 1;
+    const GfxVtx *v;
+    s32 z;
+    if (n >= GFX_VTX_MAX) return;
+    v = &g->vtx[n];
+    if (v->w > 0)
+    {
+        float sz = (g->vtrans[2] + g->vscale[2] * v->z / v->w) * 32.0f;
+        if (sz < 0) sz = 0;
+        z = sz >= 32767.0f ? 0x7FFFFFFF : (s32)(sz * 65536.0f);
+    }
+    else
+        z = 0x7FFFFFFF;
+    if (z < (s32)w1) g->pc[g->pci] = seg_to_phys(g, g->half1);
+}
+
+// G_TRISNAKE (aglab2): index bytes (index * 2 | left, 0x80 ends) from w0's
+// low three bytes on, through w1 and the following list words.
+static void f3x_snake(H64Gfx *g, u32 w0)
+{
+    u32 a = w0 & 0xFF, b = (w0 >> 8) & 0xFF, c = (w0 >> 16) & 0xFF;
+    u32 p = (g->pc[g->pci] - 4) & 0x7FFFFF, k;
+    for (k = 0; k < 4096; k++)
+    {
+        triangle(g, (a >> 1) & 0x3F, (b >> 1) & 0x3F, (c >> 1) & 0x3F);
+        if (a & 0x80) break;
+        {
+            u32 v = rd8(g, p++);
+            if (v & 1) c = a;
+            else b = a;
+            a = v;
+        }
+    }
+    g->pc[g->pci] = (p + 7) & ~7u;
+}
+
+// G_TRISTRIP / G_TRIFAN (A): up to five triangles from seven index bytes; a
+// window whose third byte has bit 7 set ends it.
+static void f3x_strip_fan(H64Gfx *g, u32 w0, u32 w1, int fan)
+{
+    u32 by[7], k;
+    by[0] = (w0 >> 16) & 0xFF; by[1] = (w0 >> 8) & 0xFF; by[2] = w0 & 0xFF;
+    by[3] = w1 >> 24; by[4] = (w1 >> 16) & 0xFF; by[5] = (w1 >> 8) & 0xFF; by[6] = w1 & 0xFF;
+    for (k = 0; k < 5; k++)
+    {
+        u32 i0 = by[k], i1 = by[k + 1], i2 = by[k + 2];
+        if (i2 & 0x80) break;
+        if (fan) i0 = by[0];
+        else if (k & 1) { u32 t = i1; i1 = i2; i2 = t; }
+        triangle(g, (i0 >> 1) & 0x7F, (i1 >> 1) & 0x7F, (i2 >> 1) & 0x7F);
+    }
+}
+
+static void f3x_store(u8 *mem, u32 size, u32 ofs, u32 w1, int half)
+{
+    if (half) { if (ofs + 2 <= size) h64_store_be16(mem + ofs, (u16)w1); }
+    else if (ofs + 4 <= size) h64_store_be32(mem + ofs, w1);
+}
+
+static void run_f3dex3(H64Gfx *g, u32 w0, u32 w1)
+{
+    u32 cmd = w0 >> 24;
+    int ag = g->uc->f3x == F3DX_AGLAB2;
+    switch (cmd)
+    {
+    case 0x02:   // G_MODIFYVTX (aglab2: nothing); screen Z in F3DEX3 units
+        if (ag) return;
+        modify_vertex(g, (w0 & 0xFFFF) >> 1, (w0 >> 16) & 0xFF, w1);
+        if (((w0 >> 16) & 0xFF) == 0x1C && ((w0 & 0xFFFF) >> 1) < GFX_VTX_MAX) g->vtx[(w0 & 0xFFFF) >> 1].sz /= 32.0f;
+        return;
+    case 0x04: f3x_branch_z(g, w0, w1); return;   // G_BRANCH_WZ (BrZ)
+    case 0x08:
+        if (ag) f3x_snake(g, w0);
+        else f3x_strip_fan(g, w0, w1, 0);
+        return;
+    case 0x09:
+        if (ag)
+        {
+            // G_ALIGHT: the colour, and alpha 2 = w0's low half, alpha 1 = 0xFF00 - it
+            u32 a2 = w0 & 0xFFFF, a1 = (0xFF00u - w0) & 0xFFFF;
+            g->f3xAlCol[0] = s_u8f[w1 >> 24];
+            g->f3xAlCol[1] = s_u8f[(w1 >> 16) & 0xFF];
+            g->f3xAlCol[2] = s_u8f[(w1 >> 8) & 0xFF];
+            h64_store_be16(g->f3xFx + 0x0C, (u16)a1);
+            h64_store_be16(g->f3xFx + 0x0E, (u16)a2);
+        }
+        else
+            f3x_strip_fan(g, w0, w1, 1);
+        return;
+    case 0x0A:   // G_LIGHTTORDP: an RDP colour command with a light's colour (counted from the end)
+    {
+        u32 back = (w0 >> 8) & 0xFF, ofs;
+        const u8 *c;
+        if (ag) return;
+        ofs = 0x10 + (u32)g->numLights * 0x10 - back;
+        if (ofs + 3 > sizeof(g->f3xLt)) return;
+        c = g->f3xLt + ofs;
+        rdp_passthrough(g, w1, (u32)c[0] << 24 | (u32)c[1] << 16 | (u32)c[2] << 8 | (w0 & 0xFF));
+        return;
+    }
+    case 0x0B:   // G_RELSEGMENT: a segment from a segmented address
+        g->segments[((w0 & 0xFFF) >> 2) & 0xF] = seg_to_phys(g, w1);
+        return;
+    case 0xD4: return;   // G_FLUSH
+    case 0xD5:           // G_MEMSET: 16-bit value (RDPHALF_1) over a range of RDRAM
+    {
+        u32 a, size = w0 & 0xFFFFFF, i;
+        u16 val = (u16)g->half1;
+        if (ag) return;
+        a = seg_to_phys(g, w1) & ~15u;
+        if (!(g->warned & 0x100))
+        {
+            H64_INFO("[gfx] F3DEX3 G_MEMSET %06X, %u bytes, value %04X", a, size, val);
+            g->warned |= 0x100;
+        }
+        for (i = 0; i + 1 < size && a + i + 1 < 0x800000u; i += 2) h64_store_be16(g->sys->rdram + a + i, val);
+        return;
+    }
+    case 0xD6:
+        if (ag) f3x_branch_z(g, w0, w1);   // aglab2: G_DMA_IO runs G_BRANCH_WZ's code
+        return;                             // A: DMA with the microcode's DMEM: not done
+    case 0xDA:   // G_MTX: the same bits as F3DEX2, the load bit inverted in aglab2's (GBI "B")
+    {
+        u32 p = (w0 & 0xFF) ^ 1;
+        if (ag) p ^= 2;
+        do_matrix(g, w1, p & 4, p & 2, p & 1);
+        return;
+    }
+    case 0xDB:   // G_MOVEWORD (bit 15 of the offset: a halfword)
+    {
+        u32 index = (w0 >> 16) & 0xFF, ofs = w0 & 0x7FFF;
+        int half = (w0 & 0x8000) != 0;
+        switch (index)
+        {
+        case 0x00: f3x_store(g->f3xFx, sizeof(g->f3xFx), ofs, w1, half); break;   // G_MW_FX
+        case 0x02:   // G_MW_NUMLIGHT: n * 0x10 (+ point-light flag)
+            g->numLights = (int)((w1 & 0xFF) >> 4);
+            if (g->numLights > 9) g->numLights = 9;
+            f3x_lights(g);
+            break;
+        case 0x06: g->segments[(ofs >> 2) & 0xF] = w1 & 0x00FFFFFF; break;
+        case 0x08:
+            g->fogMul = (float)(s16)(w1 >> 16);
+            g->fogOff = (float)(s16)w1;
+            break;
+        case 0x0A: f3x_store(g->f3xLt, sizeof(g->f3xLt), 0x10 + ofs, w1, half); f3x_lights(g); break;   // G_MW_LIGHTCOL
+        default: break;
+        }
+        return;
+    }
+    case 0xDC:   // G_MOVEMEM
+    {
+        u32 idx = w0 & 0xFE, ofs = ((w0 >> 8) & 0xFF) * 8, len = ((w0 >> 19) & 0x1F) * 8 + 8;
+        u32 mIdx = ag ? 0 : 2, vpIdx = ag ? 4 : 6;
+        if (idx == 8) f3x_viewport(g, w1);
+        else if (idx == 10)
+        {
+            u32 a = seg_to_phys(g, w1), k;
+            for (k = 0; k < len && ofs + k < sizeof(g->f3xLt); k++) g->f3xLt[ofs + k] = rd8(g, a + k);
+            f3x_lights(g);
+        }
+        else if (idx == mIdx || idx == vpIdx)
+        {
+            load_matrix(g, seg_to_phys(g, w1), idx == mIdx ? g->mv[g->mvi] : g->proj);
+            g->combinedValid = 0;
+            g->forcedCombined = 0;
+        }
+        return;
+    }
+    default:
+        run_f3dex2(g, w0, w1);
+        return;
     }
 }
 
@@ -4241,6 +4550,7 @@ static int parse_task_lists(H64System *sys, H64Gfx *g, int *fullSync)
     memset(g->lookat, 0, sizeof(g->lookat));
     g->lookat[0][1] = 1.0f;
     g->lookat[1][0] = 1.0f;
+    if (u->f3x) f3x_task_start(g);
     g->words.clear();
     g->tris.clear();
     g->ops.clear();
@@ -4292,7 +4602,7 @@ static int gfx_loop(H64System *sys, H64Gfx *g, int *fullSync)
         u32 a = g->pc[g->pci];
         u32 w0 = rd32(g, a), w1 = rd32(g, a + 4);
         g->pc[g->pci] = a + 8;
-        if (g->uc->type == UC_F3DEX2) run_f3dex2(g, w0, w1);
+        if (g->uc->type == UC_F3DEX2) { if (g->uc->f3x) run_f3dex3(g, w0, w1); else run_f3dex2(g, w0, w1); }
         else if (g->uc->type == UC_S2DEX2) run_s2dex2(g, w0, w1);
         else if (g->uc->type == UC_S2DEX1) run_s2dex1(g, w0, w1);
         else if (g->uc->type == UC_ZSORT) run_zsort(g, w0, w1);
