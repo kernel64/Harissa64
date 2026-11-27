@@ -23,6 +23,7 @@ struct H64JitBlock
     // 4 = the head of a loop that waits for Count (options.countWaitPc).
     // 5 = the head (mfc0 Count) of a Count wait loop (h64_jit_count_wait: rY in
     // pollBase, order in pollSize, branch kind in pollOff), skipped exactly.
+    // 6 = a PI_STATUS poll (pollBase + pollOff), skipped while the RSP is halted.
     int idle;
     u32 pollBase, pollSize;
     s32 pollOff;

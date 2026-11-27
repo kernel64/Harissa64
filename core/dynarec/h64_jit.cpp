@@ -518,6 +518,12 @@ void h64_jit_run_one(H64System *sys)
             if (a != (u64)(s64)(s32)a32 || (a32 >> 30) != 2 || (a32 & (b->pollSize - 1)) || (a32 & 0x1FFFFFFF) >= H64_RDRAM_SIZE)
                 k = 0;
         }
+        else if (b->idle == 6)
+        {
+            // PI_STATUS (KSEG1), only while the RSP is halted (no catch-up to miss).
+            u64 a = cpu->gpr[b->pollBase] + (u64)(s64)b->pollOff;
+            if (a != 0xFFFFFFFFA4600010ull || !(sys->rsp.status & 1) || sys->rsp.hleBusy) k = 0;
+        }
         if (k > (1u << 24)) k = 1u << 24;
         if (k)
         {

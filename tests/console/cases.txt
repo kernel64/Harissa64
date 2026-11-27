@@ -36,3 +36,6 @@ lib_wwf|WWF Wrestlefest 64.z64|lib_wwf.h64s|0||60|
 lib_xvsf|xvsf64v1.3.z64|lib_xvsf.h64s|0||60|
 lib_re64|ResidentEvil64 10-31-26 smooth.z64|lib_re64.h64s|0||60|
 lib_ssf2t|SSF2T 64.z64|lib_ssf2t.h64s|0||60|
+# SM64 hacks on F3DEX3 (graphics HLE run_f3dex3)
+f3x_rtyi|SM64 Hack - RTYI Demo 2.z64|f3x_rtyi.h64s|0||60|
+f3x_ma2|SM64 Hack - Mario Adventure 2 HF7.z64|f3x_ma2.h64s|0||60|

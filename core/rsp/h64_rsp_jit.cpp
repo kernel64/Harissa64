@@ -307,7 +307,12 @@ static int compilable(u32 op)
 {
     u32 o = op >> 26;
     if (o == 0x00) return (op & 0x3F) != 0x0D;     // not BREAK
-    if (o == 0x10) return RS(op) != 0x04;          // not MTC0
+    // MTC0 only to the DMA registers (0-3: the copy happens at its scheduler
+    // event, outside RSP execution) and DPC_START/END (8, 9: the RDP takes the
+    // commands); SP_STATUS (halt, single step), the semaphore and DPC_STATUS
+    // stay with the interpreter. libdragon's queue writes these all the time:
+    // ~1400 interpreted groups a frame in SSF2T 64.
+    if (o == 0x10) return RS(op) != 0x04 || RD(op) <= 3 || RD(op) == 8 || RD(op) == 9;
     return 1;
 }
 
@@ -732,6 +737,7 @@ static void emit_op(Gen *g, u32 op, u32 pc)
     case 0x0F: ppc_lis(c, rdst(g, RT(op)), SIMM(op)); return;
     case 0x10:
         if (RS(op) == 0x00) call_exec_masked(g, op, pc, 0, 1u << RT(op));   // MFC0
+        else if (RS(op) == 0x04) call_exec_masked(g, op, pc, 1u << RT(op), 0);   // MTC0 (compilable() keeps which)
         return;
     case 0x12: case 0x32: case 0x3A:
     {

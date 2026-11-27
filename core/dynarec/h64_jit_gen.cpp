@@ -2717,6 +2717,26 @@ static void classify_idle(H64JitBlock *b, const u32 *ops, u32 n)
             b->pollSize = size;
         }
     }
+    else if (n == 4 && (ops[0] >> 26) == 0x23 && (ops[1] >> 26) == 0x0C && plain_branch_to(ops[2], pc + 8, pc) &&
+             ((ops[2] >> 26) == 0x04 || (ops[2] >> 26) == 0x05))
+    {
+        // "lw rX, off(base); andi rD, rX, imm; beqz/bnez rD, self; nop or a
+        // load into another register" on PI_STATUS (XvSF 64 and SSF2T 64 wait
+        // for their cartridge DMAs: 13 % of XvSF's CPU time). h64_jit.cpp
+        // skips it only while the RSP is halted: a register read lets the RSP
+        // catch up, which may raise an interrupt; the PI changes at events.
+        u32 rX = (ops[0] >> 16) & 31, base = (ops[0] >> 21) & 31, rs = (ops[1] >> 21) & 31, rD = (ops[1] >> 16) & 31;
+        u32 bs = (ops[2] >> 21) & 31, bt = (ops[2] >> 16) & 31, sop = ops[3] >> 26, sbase = (ops[3] >> 21) & 31, srt = (ops[3] >> 16) & 31;
+        int slotOk = ops[3] == 0 || ((sop == 0x23 || sop == 0x37 || sop == 0x27) && srt != rX && srt != rD && srt != base &&
+                                     srt != sbase && srt != 0 && sbase != rX && sbase != rD);
+        if (rs == rX && rD != 0 && rX != 0 && base != rX && base != rD && ((bs == rD && bt == 0) || (bt == rD && bs == 0)) && slotOk)
+        {
+            b->idle = 6;
+            b->pollBase = base;
+            b->pollOff = (s32)(s16)(ops[0] & 0xFFFF);
+            b->pollSize = 4;
+        }
+    }
     else if (n == 4 && ops[3] == 0 && (ops[1] >> 26) == 0x00 && plain_branch_to(ops[2], pc + 8, pc))
     {
         // "lw rX, off(base); subu rD, rX, rY; bltz rD, self; nop" (XvSF 64's
