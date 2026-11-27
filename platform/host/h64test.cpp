@@ -611,6 +611,7 @@ static int run_rom(const char *path, int argc, char **argv, int first)
     int useJit = 0, lockstep = 0, noRdp = 0, hleAudio = 0, hleGfx = 0, nullRenderer = 0;
     u32 asyncCycles = 0;
     u32 traceFrames = 0, traceStep = 0;
+    int noDpcMerge = 0;
     int jitOps = 0, noJitFpu = 0, cpi = 1, cpiGiven = 0, noLink = 0, noRegCache = 0, noFpCache = 0, fastFpu = 0, fullExits = 0, noSuper = 0, noRspLoopSkip = 0, rspJit = 0, rspJitCheck = 0, noStatusFast = 0;
     H64System *ref = 0;
     int i, frames = 600, dillon = 0, info = 0, state = 0, result = 0;
@@ -748,6 +749,8 @@ static int run_rom(const char *path, int argc, char **argv, int first)
         else if (!strcmp(argv[i], "--no-superblocks")) noSuper = 1;
         else if (!strcmp(argv[i], "--no-rsp-loop-skip")) noRspLoopSkip = 1;
         else if (!strcmp(argv[i], "--rsp-jit")) rspJit = 1;
+        else if (!strcmp(argv[i], "--no-dpc-merge")) noDpcMerge = 1;
+        else if (!strcmp(argv[i], "--dpc-merge")) noDpcMerge = -1;
         else if (!strcmp(argv[i], "--rsp-jit-check")) { rspJit = 1; rspJitCheck = 1; }
         else if (!strcmp(argv[i], "--cpi") && i + 1 < argc) { cpi = atoi(argv[++i]); cpiGiven = 1; }
         else if (!strcmp(argv[i], "--trace-frames") && i + 1 < argc) traceFrames = (u32)atoi(argv[++i]);
@@ -913,6 +916,7 @@ static int run_rom(const char *path, int argc, char **argv, int first)
     sys->options.gfxTiming = gfxTiming;
     sys->options.hleGfx = hleGfx;
     sys->options.rspNoLoopSkip = noRspLoopSkip;
+    if (noDpcMerge) sys->options.dpcMerge = noDpcMerge < 0;   // --no-dpc-merge / --dpc-merge (A/B)
     if (asyncCycles)
     {
         sys->asyncStart = async_start;
@@ -1100,6 +1104,23 @@ static int run_rom(const char *path, int argc, char **argv, int first)
                (unsigned long long)rs->helpers[3], (unsigned long long)rs->interpWhy[0], (unsigned long long)rs->interpWhy[1],
                (unsigned long long)rs->interpWhy[2], (unsigned long long)rs->interpWhy[3], (unsigned long long)rs->exitsJr,
                (unsigned long long)rs->exitsStatic, (unsigned long long)rs->exitsBudget);
+        {
+            // The vector operations still interpreted, most frequent first.
+            static const char *kind[3] = { "cop2", "lwc2", "swc2" };
+            u32 t, n, k, best[12][2], nb = 0;
+            for (t = 0; t < 3; t++)
+                for (n = 0; n < 64; n++)
+                {
+                    u64 v = rs->vecOps[t][n];
+                    if (!v || (nb == 12 && rs->vecOps[best[11][0]][best[11][1]] >= v)) continue;
+                    k = nb < 12 ? nb++ : 11;
+                    while (k > 0 && rs->vecOps[best[k - 1][0]][best[k - 1][1]] < v) { best[k][0] = best[k - 1][0]; best[k][1] = best[k - 1][1]; k--; }
+                    best[k][0] = t; best[k][1] = n;
+                }
+            printf("[run] RSP vector ops interpreted:");
+            for (n = 0; n < nb; n++) printf(" %s %02X %llu", kind[best[n][0]], best[n][1], (unsigned long long)rs->vecOps[best[n][0]][best[n][1]]);
+            printf("\n");
+        }
     }
     if (sys->dpcRuns) printf("[run] DPC runs %llu (%llu at once)\n", (unsigned long long)sys->dpcRuns, (unsigned long long)sys->dpcSyncRuns);
     {

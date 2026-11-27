@@ -157,6 +157,8 @@ struct H64Options
     u32 countWaitQueue;     // physical address of the OSMesgQueue polled (0: none), skipped only while empty
     int libdragonWait;      // recompiler (game profile, libdragon homebrews): libdragon's wait loops (display_get,
                             // waits on the RSP) are found by their code and treated as countWaitPc loops
+    int dpcMerge;           // game profile (libdragon homebrews): successive DPC batches go to the graphics worker as
+                            // one job (h64_rdp.cpp, run_commands_merged)
     int gfxTallFrame;       // GPU renderer (game profile): colour images as tall as the game's scissor, not 4:3
     int gfxMaskToTile;      // GPU renderer (game profile): a wrapped axis with a mask wider than the tile repeats the tile
     int gfxKeepShown;       // GPU renderer (game profile): a VI origin in no frame slot keeps the frame on screen

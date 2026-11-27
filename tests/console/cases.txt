@@ -26,3 +26,13 @@ i33_gearmed|GoldenEye 007 (U).zip|ge_2p_armed.h64s|0||60|
 i32_mp1|Mario Party (U).zip|i32_mp1_s1.h64s|0||470|
 # Mario Party 2 (E) (GitHub issue #32): Honeycomb Havoc (2.2.0 drew it on black)
 i32_mp2|Mario Party 2 (E).zip|i32_mp2_s1.h64s|0|START@100-106|500|
+# libdragon community ports (arcade emulators, NED): gameplay states made on the PC (merged DPC batches, CI row decode)
+lib_sf2|Street Fighter II Collection.z64|lib_sf2.h64s|0||60|
+lib_tmnt|TMNT Arcade Double Pack.z64|lib_tmnt.h64s|0||60|
+lib_ww|Wild West Two-Pack.z64|lib_ww.h64s|0||60|
+lib_simp|Simpsons Arcade.z64|lib_simp.h64s|0||60|
+lib_xmen|X-Men Arcade.z64|lib_xmen.h64s|0||60|
+lib_wwf|WWF Wrestlefest 64.z64|lib_wwf.h64s|0||60|
+lib_xvsf|xvsf64v1.3.z64|lib_xvsf.h64s|0||60|
+lib_re64|ResidentEvil64 10-31-26 smooth.z64|lib_re64.h64s|0||60|
+lib_ssf2t|SSF2T 64.z64|lib_ssf2t.h64s|0||60|

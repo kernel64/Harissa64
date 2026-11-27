@@ -145,6 +145,12 @@ void h64_rdp_fetch_texel(const H64RdpState *st, const H64RdpTile *tile, u32 s, u
 // them), when the format has a fast path (RGBA16 without TLUT, no S mask):
 // returns 0 otherwise.
 int h64_rdp_fetch_row_argb(const H64RdpState *st, const H64RdpTile *tile, u32 s0, u32 t, u32 n, int tlut, u32 *out);
+// The palette in TMEM as 256 A8R8G8B8 entries (tlutType: 0 RGBA16, 1 IA16),
+// for h64_rdp_fetch_row_ci.
+void h64_rdp_tlut_argb(const H64RdpState *st, int tlutType, u32 *pal);
+// The same for 4- and 8-bit textures through the palette (any format, as
+// h64_rdp_fetch_texel with tlut), no S mask; returns 0 otherwise.
+int h64_rdp_fetch_row_ci(const H64RdpState *st, const H64RdpTile *tile, u32 s0, u32 t, u32 n, const u32 *pal, u32 *out);
 // The state of the software RDP (allocated on first use).
 H64RdpState *h64_rdp_state(H64System *sys);
 // A fill rectangle into an 8-bit colour image written directly (the same

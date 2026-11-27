@@ -39,6 +39,7 @@ struct Config
     int statusFast;     // statusfast=0: MTC0 Status always in the interpreter (A/B check)
     int fullExits;      // fullexits=1: the dynarec's older inline linked exits (A/B check)
     int superblocks;    // superblocks=0: blocks end at every branch (A/B check)
+    int dpcMerge;       // dpcmerge=0: libdragon homebrews' DPC batches go to the graphics worker one by one (A/B check)
     int rspLoopSkip;    // rsploopskip=0: the LLE RSP runs its wait loops instruction by instruction (A/B check)
     int rspJit;         // rspjit=0: the LLE RSP is interpreted instead of recompiled
     int fastFpu;        // fastfpu=0: exact COP1 (FCR31 cause/flag bits kept); 1 by default

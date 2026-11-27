@@ -395,6 +395,7 @@ static void gfx_render_job(void *arg)
 void h64_hle_async_wait(H64System *sys)
 {
     // Every queued job (presents too): the renderer is the worker's until then.
+    h64_rdp_async_flush(sys);
     if (sys->asyncWait)
     {
         u64 t0 = h64_prof_now(sys);
@@ -493,6 +494,8 @@ static void stream_submit(H64System *sys)
     s->fullSync = s->mustSync = 0;
     s->parseOnSecond = 0;
     mustSync = h64_gfx_package(sys, hle->gfx, s->out);
+    h64_rdp_async_flush(sys);
+    h64_rdp_async_forget_timg(sys);
     s->renderTicket = sys->asyncStart(sys->asyncUser, gfx_render_job, s);
     if (mustSync) h64_hle_async_wait(sys);
 }
@@ -654,6 +657,8 @@ int h64_hle_try_task(H64System *sys, u32 *statusBits, u32 *busyCycles, int *dpIn
             s->parseOnSecond = sys->asyncParseStart != NULL && sys->asyncParseWaitTicket != NULL;
             hle->gfxCur = s;
             hle->gfxAsyncPending = 1;
+            h64_rdp_async_flush(sys);
+            h64_rdp_async_forget_timg(sys);
             if (s->parseOnSecond) s->parseTicket = sys->asyncParseStart(sys->asyncUser, gfx_parse_job, s);
             else s->parseTicket = sys->asyncStart(sys->asyncUser, gfx_parse_job, s);
             s->renderTicket = sys->asyncStart(sys->asyncUser, gfx_render_job, s);

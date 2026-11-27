@@ -30,6 +30,7 @@
 #include "../../core/system/h64_profile.h"
 #include "../../core/cheat/h64_cheat.h"
 #include "../../core/rdp/h64_rdp_state.h"
+#include "../../core/rdp/h64_rdp.h"
 #include "../../core/rdp/h64_rdp_hires.h"
 #include "../../core/dynarec/h64_lockstep.h"
 #include "../../core/hle/h64_hle.h"
@@ -495,6 +496,7 @@ static void PresentFrame(H64System *sys, H64Renderer *renderer)
     {
         u32 *regs = s_presentRegs[s_gfxQ.queued % WORK_SLOTS];
         memcpy(regs, sys->vi.regs, sizeof(s_presentRegs[0]) < sizeof(sys->vi.regs) ? sizeof(s_presentRegs[0]) : sizeof(sys->vi.regs));
+        h64_rdp_async_flush(sys);   // the frame's merged DPC batches first
         WorkStart(NULL, PresentJob, regs);
     }
     else
@@ -549,6 +551,7 @@ static void WorkersStop(H64System *sys)
     QueueStop(&s_audioQ);
     if (s_gfxQ.thread)
     {
+        h64_rdp_async_flush(sys);
         WorkWaitAll(NULL);
         QueueStop(&s_parseQ);
         QueueStop(&s_gfxQ);
@@ -1270,6 +1273,7 @@ static int GameMenu(H64System *sys, H64Renderer *renderer, Config *c)
 {
     UiInput in;
     int settings = 0, cheats = 0, ach = 0, sel, result = -1;
+    h64_rdp_async_flush(sys);
     if (s_gfxQ.thread) WorkWaitAll(NULL);   // the device is this thread's while the menu shows
     BuildGameMenu();
     if (s_cheatsOpen && h64_cheat_count(sys->cheats)) { cheats = 1; BuildCheats(sys); }
@@ -1448,6 +1452,7 @@ static int RunGame(IDirect3DDevice9 *dev, Config *c, const char *romPath)
     sys->options.strictCpu = c->strict;
     // Per-game settings (core/system/h64_profile.cpp); the ini may still force late parse.
     h64_apply_game_profile(sys);
+    if (!c->dpcMerge) sys->options.dpcMerge = 0;
     CheatsLoad(sys, c);
     s_cheatSel = 0;
     s_achSel = 0;
@@ -1768,6 +1773,7 @@ static int RunGame(IDirect3DDevice9 *dev, Config *c, const char *romPath)
         {
             int k;
             H64_INFO("[main] paused at VI %u", presented);
+            h64_rdp_async_flush(sys);
             if (s_gfxQ.thread) WorkWaitAll(NULL);
             for (k = 0; k < 400; k++) { Sleep(50); h64_xenos_present(renderer); }
             H64_INFO("[main] resumed");

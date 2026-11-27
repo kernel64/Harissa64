@@ -59,3 +59,13 @@ ge_2p_armed|GoldenEye 007 (U).zip|ge_2p_armed.h64s|120|
 i32_mp2_honey|Mario Party 2 (E).zip|i32_mp2_s1.h64s|420|START@100-106
 i32_b08_rug|SM64 Hack - B3313 0.8.z64|i32_b08_s2.h64s|300|
 i32_b08_door|SM64 Hack - B3313 0.8.z64|i32_b08_s3.h64s|300|
+# libdragon community ports (arcade emulators, game code NED): gameplay states made on the PC (2026-11-27)
+lib_sf2|Street Fighter II Collection.z64|lib_sf2.h64s|120|A@10-13,A@40-43,DR@20-50
+lib_tmnt|TMNT Arcade Double Pack.z64|lib_tmnt.h64s|120|A@10-13,A@40-43,DR@20-50
+lib_ww|Wild West Two-Pack.z64|lib_ww.h64s|120|A@10-13,A@40-43,DR@20-50
+lib_simp|Simpsons Arcade.z64|lib_simp.h64s|120|A@10-13,A@40-43,DR@20-50
+lib_xmen|X-Men Arcade.z64|lib_xmen.h64s|120|A@10-13,A@40-43,DR@20-50
+lib_wwf|WWF Wrestlefest 64.z64|lib_wwf.h64s|120|A@10-13,A@40-43,DR@20-50
+lib_xvsf|xvsf64v1.3.z64|lib_xvsf.h64s|120|A@10-13,A@40-43,DR@20-50
+lib_re64|ResidentEvil64 10-31-26 smooth.z64|lib_re64.h64s|120|A@10-13,A@40-43,DR@20-50
+lib_ssf2t|SSF2T 64.z64|lib_ssf2t.h64s|120|A@10-13,A@40-43,DR@20-50

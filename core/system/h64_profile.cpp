@@ -484,6 +484,10 @@ static void apply_idle_yield(H64System *sys)
     // Homebrews made with libdragon keep its default game code "ED": its
     // wait loops are found by their code (h64_jit_gen.cpp).
     sys->options.libdragonWait = !memcmp(sys->rom.gameCode, "NED", 3);
+    // rdpq sends ~40 small DPC batches a frame: merged into a few worker jobs.
+    // Only with libdragon's own IPL3 (no known CIC): MK64 Amped Up keeps
+    // "NEDE" but is a libultra game.
+    sys->options.dpcMerge = sys->options.libdragonWait && sys->rom.cic == H64_CIC_UNKNOWN;
     for (i = 0; i < sizeof(s_countWait) / sizeof(s_countWait[0]); i++)
         if (!memcmp(sys->rom.gameCode, s_countWait[i].code, 3))
         {

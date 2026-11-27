@@ -46,6 +46,11 @@ void h64_rdp_hle_full_sync(H64System *sys);
 void h64_rdp_command(H64System *sys, const u64 *words, u32 count);
 // Frees what running DPC commands on the graphics worker uses (h64_rdp.cpp).
 void h64_rdp_async_free(H64System *sys);
+// Merged DPC batches (options.dpcMerge): submits the job collecting them;
+// called before anything else is given to the graphics worker or waits for it.
+void h64_rdp_async_flush(H64System *sys);
+// Something other than DPC commands set the RDP's texture image (graphics HLE).
+void h64_rdp_async_forget_timg(H64System *sys);
 
 // Builds the RDP triangle command for three screen-space vertices
 // (render/api.h; flags: H64_TRI_*). Returns the number of words written to

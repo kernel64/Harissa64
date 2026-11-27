@@ -74,6 +74,7 @@ void ConfigDefaults(Config *c)
     c->strict = 0;
     c->superblocks = 1;
     c->rspLoopSkip = 1;
+    c->dpcMerge = 1;
     c->rspJit = 1;
     // The graphics default to the N64 Enhanced preset (xb_menu.cpp: 3-point
     // filter, FXAA, light sharpening; the user's choice for releases).
@@ -205,6 +206,7 @@ int ConfigParseFile(Config *c, const char *path)
         else if (!strcmp(line, "strict")) c->strict = atoi(eq + 1);
         else if (!strcmp(line, "superblocks")) c->superblocks = atoi(eq + 1);
         else if (!strcmp(line, "rsploopskip")) c->rspLoopSkip = atoi(eq + 1);
+        else if (!strcmp(line, "dpcmerge")) c->dpcMerge = atoi(eq + 1);
         else if (!strcmp(line, "rspjit")) c->rspJit = atoi(eq + 1);
         else if (!strcmp(line, "smooth")) c->smooth = atoi(eq + 1);
         else if (!strcmp(line, "resolution")) c->resScale = atoi(eq + 1);

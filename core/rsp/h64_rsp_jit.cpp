@@ -128,6 +128,8 @@ static void helper_exec(H64System *sys, u32 op, u32 pc)
     u32 o = op >> 26;
     H64RspJitStats *s = (H64RspJitStats *)h64_rsp_jit_stats(sys);
     s->helpers[o == 0x12 || o == 0x32 || o == 0x3A ? 0 : o == 0x10 ? 1 : o >= 0x20 ? 2 : 3]++;
+    if (o == 0x12) s->vecOps[0][(op & 0x02000000u) ? (op & 0x3F) : 0]++;
+    else if (o == 0x32 || o == 0x3A) s->vecOps[o == 0x32 ? 1 : 2][(op >> 11) & 31]++;
     h64_rsp_exec_op(sys, op, pc);
 }
 

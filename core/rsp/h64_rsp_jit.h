@@ -27,6 +27,7 @@ struct H64RspJitStats
     u64 helpers[4];     // interpreter calls from generated code: vector unit, COP0 reads, unaligned DMEM, other
     u64 interpWhy[4];   // groups interpreted: no budget left, inside a block, no block possible, mid-branch/odd pc
     u64 exitsJr, exitsStatic, exitsBudget;   // returns to the dispatcher by kind
+    u64 vecOps[3][32 * 2];   // vector helper calls by opcode: [0] COP2 function, [1] LWC2 / [2] SWC2 by type (rd field)
 };
 
 // Takes executable memory (and its icache flush) from the platform; returns 0 or -1.

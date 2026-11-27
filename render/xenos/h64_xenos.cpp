@@ -1557,12 +1557,15 @@ static IDirect3DTexture9 *lookup_texture(Xenos *x, u32 tileIndex, TexBinding *b)
     e.chunk = -1;
     {
         // Decode into a cached buffer first: texture memory is write-combined.
-        u32 count = b->w * b->h, xx;
+        u32 count = b->w * b->h, xx, pal[256];
+        int ciRows = tlut && t->size <= 1 && !t->maskS;
         u64 f0 = h64_prof_now(x->sys);
         if (x->decodeBuf.size() < count) x->decodeBuf.resize(count);
+        if (ciRows) h64_rdp_tlut_argb(st, tlutType, pal);
         for (y = 0; y < b->h; y++)
         {
             s32 ty = mask_coord(t->maskT, (t->flags & TILE_MIRROR_T) != 0, (s32)y + b->oy);
+            if (ciRows && h64_rdp_fetch_row_ci(st, t, (u32)b->ox, (u32)ty, b->w, pal, &x->decodeBuf[y * b->w])) continue;
             if (h64_rdp_fetch_row_argb(st, t, (u32)b->ox, (u32)ty, b->w, tlut, &x->decodeBuf[y * b->w])) continue;
             if (t->fmt == 1 && t->size == 2 && !tlut)
             {
