@@ -577,6 +577,102 @@ static void emit_vmx(Gen *g, u32 op, u32 pc)
     }
 }
 
+// ---- VMULF / VMACF in scalar PowerPC ----
+// Xenon's VMX has no integer multiplies (d069569), and libdragon's mixer
+// runs ~6000 of these a frame in the CPS2 ports (XvSF, SSF2T): each cost
+// an interpreter call. Lane by lane as h64_rsp_vu.cpp's fast paths: the
+// product in 64 bits, the 48-bit accumulator from its three halfwords, the
+// result clamped to 16 bits (sat_mid). A lane writes vd[n] after reading
+// vs[n] and vt[sel(n)]: when vd is vt with a selector that reads another
+// lane, the interpreter keeps it.
+static const u8 s_jsel[16][8] = {
+    { 0, 1, 2, 3, 4, 5, 6, 7 }, { 0, 1, 2, 3, 4, 5, 6, 7 }, { 0, 0, 2, 2, 4, 4, 6, 6 }, { 1, 1, 3, 3, 5, 5, 7, 7 },
+    { 0, 0, 0, 0, 4, 4, 4, 4 }, { 1, 1, 1, 1, 5, 5, 5, 5 }, { 2, 2, 2, 2, 6, 6, 6, 6 }, { 3, 3, 3, 3, 7, 7, 7, 7 },
+    { 0, 0, 0, 0, 0, 0, 0, 0 }, { 1, 1, 1, 1, 1, 1, 1, 1 }, { 2, 2, 2, 2, 2, 2, 2, 2 }, { 3, 3, 3, 3, 3, 3, 3, 3 },
+    { 4, 4, 4, 4, 4, 4, 4, 4 }, { 5, 5, 5, 5, 5, 5, 5, 5 }, { 6, 6, 6, 6, 6, 6, 6, 6 }, { 7, 7, 7, 7, 7, 7, 7, 7 },
+};
+
+static int mul_scalar_op(const H64RspJit *j, u32 op)
+{
+    u32 f = op & 0x3F, e = (op >> 21) & 15, vt = (op >> 16) & 31, vd = (op >> 6) & 31;
+    (void)j;
+    if ((op >> 26) != 0x12 || !(op & 0x02000000u) || (f != 0x00 && f != 0x08)) return 0;
+    return !(vd == vt && e >= 2);
+}
+
+static void emit_mul_scalar(Gen *g, u32 op)
+{
+    H64PpcCode *c = &g->c;
+    u32 e = (op >> 21) & 15, vt = (op >> 16) & 31, vs = (op >> 11) & 31, vd = (op >> 6) & 31, macf = (op & 0x3F) == 0x08, n;
+    for (n = 0; n < 8; n++)
+    {
+        u32 hi, lo;
+        // r3 = 2 * vs[n] * vt[sel] (64-bit)
+        ppc_lha(c, 3, OFF_V(vs) + 2 * (s32)n, JR_RSP);
+        ppc_lha(c, 4, OFF_V(vt) + 2 * (s32)s_jsel[e][n], JR_RSP);
+        ppc_mulld(c, 3, 3, 4);
+        ppc_add(c, 3, 3, 3);
+        if (macf)
+        {
+            // r5 = acch:accm:accl (48 bits, unsigned as the interpreter builds it)
+            ppc_lhz(c, 5, OFF(acch) + 2 * (s32)n, JR_RSP);
+            ppc_lhz(c, 6, OFF(accm) + 2 * (s32)n, JR_RSP);
+            ppc_lhz(c, 7, OFF(accl) + 2 * (s32)n, JR_RSP);
+            ppc_sldi(c, 5, 5, 32);
+            ppc_sldi(c, 6, 6, 16);
+            ppc_or(c, 5, 5, 6);
+            ppc_or(c, 5, 5, 7);
+            ppc_add(c, 3, 3, 5);
+        }
+        else
+        {
+            ppc_li(c, 5, 0x4000);
+            ppc_add(c, 5, 5, 5);   // 0x8000
+            ppc_add(c, 3, 3, 5);
+        }
+        ppc_sth(c, 3, OFF(accl) + 2 * (s32)n, JR_RSP);
+        ppc_srdi(c, 4, 3, 16);
+        ppc_sth(c, 4, OFF(accm) + 2 * (s32)n, JR_RSP);
+        ppc_srdi(c, 5, 3, 32);
+        ppc_sth(c, 5, OFF(acch) + 2 * (s32)n, JR_RSP);
+        // result: (s32)(acch:accm) clamped to 16 bits
+        ppc_extsw(c, 4, 4);
+        ppc_li(c, 6, 0x7FFF);
+        ppc_cmpw(c, 0, 4, 6);
+        hi = ppc_bc_fwd(c, 4, 0, PPC_GT);      // ble: in range above -> skip
+        ppc_mr(c, 4, 6);
+        ppc_patch_here(c, hi);
+        ppc_cmpwi(c, 0, 4, -32768);
+        lo = ppc_bc_fwd(c, 4, 0, PPC_LT);      // bge: skip
+        ppc_li(c, 4, -32768);
+        ppc_patch_here(c, lo);
+        ppc_sth(c, 4, OFF_V(vd) + 2 * (s32)n, JR_RSP);
+    }
+}
+
+// SSV of a whole element (even element): its two bytes stored at base +
+// offset * 2, in any alignment (libdragon's mixer: ~1600 a frame in SSF2T 64);
+// an address on DMEM's last byte (the store wraps) goes to the interpreter.
+static void emit_ssv(Gen *g, u32 op, u32 pc)
+{
+    H64PpcCode *c = &g->c;
+    u32 base = rget(g, RS(op)), vt = RT(op), e = (op >> 7) & 15, slow, done;
+    s32 imm = (s32)((op & 0x7F) ^ 0x40) - 0x40;
+    ppc_addi(c, 3, base, imm * 2);
+    ppc_rlwinm(c, 3, 3, 0, 20, 31);
+    ppc_cmplwi(c, 0, 3, 0xFFE);
+    slow = ppc_bc_fwd(c, 12, 0, PPC_GT);   // bgt: the slow path
+    ppc_lhz(c, 4, OFF_V(vt) + (s32)e, JR_RSP);
+    ppc_rlwinm(c, 5, 4, 24, 24, 31);       // high byte
+    ppc_stbx(c, 5, JR_DMEM, 3);
+    ppc_addi(c, 3, 3, 1);
+    ppc_stbx(c, 4, JR_DMEM, 3);
+    done = ppc_b_fwd(c);
+    ppc_patch_here(c, slow);
+    call_exec(g, op, pc, 0, 1);
+    ppc_patch_here(c, done);
+}
+
 // One non-branch instruction.
 static void emit_op(Gen *g, u32 op, u32 pc)
 {
@@ -642,6 +738,16 @@ static void emit_op(Gen *g, u32 op, u32 pc)
         if (vmx_op(g->sys->rspJit, op))
         {
             emit_vmx(g, op, pc);
+            return;
+        }
+        if (mul_scalar_op(g->sys->rspJit, op))
+        {
+            emit_mul_scalar(g, op);
+            return;
+        }
+        if ((op >> 26) == 0x3A && ((op >> 11) & 31) == 0x01 && !((op >> 7) & 1))
+        {
+            emit_ssv(g, op, pc);
             return;
         }
     }
