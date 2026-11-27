@@ -102,6 +102,7 @@ struct H64Rsp
     u32 loopDelayTarget;
     u64 loopClocks, loopInsns, loopStalls, loopDual;
     u64 loopSkipped;           // instructions skipped (statistics)
+    u64 syncs;                 // catch-ups with the CPU that ran the RSP (statistics)
     int imemDirty;             // IMEM may have changed since the recompiler last looked (not state)
 };
 

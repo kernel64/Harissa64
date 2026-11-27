@@ -130,6 +130,7 @@ static void helper_exec(H64System *sys, u32 op, u32 pc)
     s->helpers[o == 0x12 || o == 0x32 || o == 0x3A ? 0 : o == 0x10 ? 1 : o >= 0x20 ? 2 : 3]++;
     if (o == 0x12) s->vecOps[0][(op & 0x02000000u) ? (op & 0x3F) : 0]++;
     else if (o == 0x32 || o == 0x3A) s->vecOps[o == 0x32 ? 1 : 2][(op >> 11) & 31]++;
+    else if (o == 0x10) s->cop0Ops[((op >> 21) & 31) == 4][(op >> 11) & 31]++;
     h64_rsp_exec_op(sys, op, pc);
 }
 
@@ -736,7 +737,37 @@ static void emit_op(Gen *g, u32 op, u32 pc)
     case 0x0E: { u32 a = rget(g, RS(op)); ppc_xori(c, rdst(g, RT(op)), a, op & 0xFFFF); return; }
     case 0x0F: ppc_lis(c, rdst(g, RT(op)), SIMM(op)); return;
     case 0x10:
-        if (RS(op) == 0x00) call_exec_masked(g, op, pc, 0, 1u << RT(op));   // MFC0
+        if (RS(op) == 0x00 && RD(op) >= 4 && RD(op) <= 6)
+        {
+            // MFC0 SP_STATUS / DMA_FULL / DMA_BUSY, as h64_sp_read: no side
+            // effect (libdragon's queue polls SP_STATUS ~2600 times a frame).
+            H64PpcCode *c = &g->c;
+            u32 d = rdst(g, RT(op));
+            if (RD(op) == 4) ppc_lwz(c, 3, OFF(status), JR_RSP);
+            if (RD(op) != 5)
+            {
+                ppc_lwz(c, 4, OFF(dmaBusy), JR_RSP);
+                ppc_put(c, ppc_x(4, 4, 0, 26, 0));        // cntlzw r4, r4
+                ppc_rlwinm(c, 4, 4, 27, 5, 31);           // srwi r4, r4, 5: 1 when zero
+                ppc_xori(c, 4, 4, 1);                     // 1 when busy
+            }
+            if (RD(op) != 6)
+            {
+                ppc_lwz(c, 5, OFF(dmaFull), JR_RSP);
+                ppc_put(c, ppc_x(5, 5, 0, 26, 0));
+                ppc_rlwinm(c, 5, 5, 27, 5, 31);
+                ppc_xori(c, 5, 5, 1);
+            }
+            if (RD(op) == 4)
+            {
+                ppc_rlwinm(c, 4, 4, 2, 0, 29);            // << 2: DMA_BUSY
+                ppc_rlwinm(c, 5, 5, 3, 0, 28);            // << 3: DMA_FULL
+                ppc_or(c, 3, 3, 4);
+                ppc_or(c, d, 3, 5);
+            }
+            else ppc_mr(c, d, RD(op) == 5 ? 5 : 4);
+        }
+        else if (RS(op) == 0x00) call_exec_masked(g, op, pc, 0, 1u << RT(op));   // MFC0
         else if (RS(op) == 0x04) call_exec_masked(g, op, pc, 1u << RT(op), 0);   // MTC0 (compilable() keeps which)
         return;
     case 0x12: case 0x32: case 0x3A:
@@ -838,18 +869,36 @@ static void sim_from_key(H64RspSim *s, const RspKey *k)
     s->singleIssue = k->singleIssue;
 }
 
+// Keys copied and compared a word at a time: the dispatcher does it ~5000
+// times a frame in libdragon's ports, and the XDK compiler's memcpy/memcmp
+// of a few bytes are byte loops (CLAUDE.md, Xbox 360 CPU lessons).
+typedef char RspKeyWords[sizeof(RspKey) == 10 * 4 && sizeof(H64RspStage) == 3 * 4 ? 1 : -1];
+
+static void stages_copy(H64RspStage *d, const H64RspStage *s)
+{
+    u32 i;
+    for (i = 0; i < 3; i++) { d[i].rWrite = s[i].rWrite; d[i].vWrite = s[i].vWrite; d[i].load = s[i].load; }
+}
+
 static void key_from_rsp(RspKey *k, const H64Rsp *rsp)
 {
-    memset(k, 0, sizeof(*k));
-    memcpy(k->stage, rsp->stage, sizeof(k->stage));
+    stages_copy(k->stage, rsp->stage);
     k->singleIssue = rsp->singleIssue;
+}
+
+static int key_equal(const RspKey *a, const RspKey *b)
+{
+    const u32 *x = (const u32 *)a, *y = (const u32 *)b;
+    u32 i, d = 0;
+    for (i = 0; i < 10; i++) d |= x[i] ^ y[i];
+    return d == 0;
 }
 
 static RspBlock *find_block(RspPool *p, u32 pc, const RspKey *k)
 {
     RspBlock *b;
     for (b = p->head[pc >> 2]; b; b = b->next)
-        if (!memcmp(&b->key, k, sizeof(*k))) return b;
+        if (key_equal(&b->key, k)) return b;
     return 0;
 }
 
@@ -1248,7 +1297,7 @@ static void set_state(H64Rsp *rsp, u32 pc, const RspKey *k)
 {
     rsp->pc = pc & 0xFFF;
     rsp->nextPc = (pc + 4) & 0xFFF;
-    memcpy(rsp->stage, k->stage, sizeof(rsp->stage));
+    stages_copy(rsp->stage, k->stage);
     rsp->singleIssue = k->singleIssue;
     rsp->delaySlot = 0;
     rsp->branchTaken = 0;
@@ -1344,7 +1393,11 @@ void h64_rsp_jit_advance(H64System *sys)
             fromInterp = 1;
             continue;
         }
-        e = (RspExit *)((EnterFn)j->enterFn)(sys, b->body);
+        {
+            u64 t0 = h64_prof_now(sys);
+            e = (RspExit *)((EnterFn)j->enterFn)(sys, b->body);
+            j->stats.codeTicks += h64_prof_now(sys) - t0;
+        }
         fromInterp = 0;
         if (e->kind == EX_NOBUDGET)
         {

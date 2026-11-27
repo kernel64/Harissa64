@@ -753,6 +753,7 @@ void h64_rsp_sync(H64System *sys)
     delta = now - rsp->syncedCycles;
     rsp->syncedCycles = now;
     if (rsp->status & ST_HALT) return;
+    rsp->syncs++;
     rsp->inSync = 1;
     {
         u64 t0 = h64_prof_now(sys);

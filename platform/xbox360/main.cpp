@@ -1888,7 +1888,7 @@ static int RunGame(IDirect3DDevice9 *dev, Config *c, const char *romPath)
                          js ? (unsigned long long)((js->helperCalls - jitHelper) / framesSincePerf) : 0ull);
                 {
                     // LLE RSP: instructions run and wait-loop instructions skipped per frame.
-                    static u64 rspInsPrev, rspSkipPrev;
+                    static u64 rspInsPrev, rspSkipPrev, syncPrev;
                     u64 skip = sys->rsp.loopSkipped - rspSkipPrev, ran = sys->rsp.instructions - rspInsPrev - skip;
                     rspInsPrev = sys->rsp.instructions;
                     rspSkipPrev = sys->rsp.loopSkipped;
@@ -1897,15 +1897,22 @@ static int RunGame(IDirect3DDevice9 *dev, Config *c, const char *romPath)
                         const H64RspJitStats *rs = h64_rsp_jit_stats(sys);
                         static H64RspJitStats rsPrev;
                         H64_INFO("[rsp] per frame: %llu instructions run, %llu skipped in wait loops, %.0f ns each (rsp lle time / run)"
-                                 "; recompiler: %llu entries, %llu groups interpreted, +%llu blocks, +%llu pools, +%llu flushes",
+                                 "; recompiler: %llu entries, %llu groups interpreted, +%llu blocks, +%llu pools, +%llu flushes"
+                                 "; %llu catch-ups, helpers %llu vector %llu cop0, %llu budget exits; generated code %.1f ms",
                                  (unsigned long long)(ran / framesSincePerf), (unsigned long long)(skip / framesSincePerf),
                                  rsp * 1e6 * framesSincePerf / (double)ran,
                                  rs ? (unsigned long long)((rs->entries - rsPrev.entries) / framesSincePerf) : 0ull,
                                  rs ? (unsigned long long)((rs->interpGroups - rsPrev.interpGroups) / framesSincePerf) : 0ull,
                                  rs ? (unsigned long long)(rs->compiles - rsPrev.compiles) : 0ull,
                                  rs ? (unsigned long long)(rs->pools - rsPrev.pools) : 0ull,
-                                 rs ? (unsigned long long)(rs->flushes - rsPrev.flushes) : 0ull);
+                                 rs ? (unsigned long long)(rs->flushes - rsPrev.flushes) : 0ull,
+                                 (unsigned long long)((sys->rsp.syncs - syncPrev) / framesSincePerf),
+                                 rs ? (unsigned long long)((rs->helpers[0] - rsPrev.helpers[0]) / framesSincePerf) : 0ull,
+                                 rs ? (unsigned long long)((rs->helpers[1] - rsPrev.helpers[1]) / framesSincePerf) : 0ull,
+                                 rs ? (unsigned long long)((rs->exitsBudget - rsPrev.exitsBudget) / framesSincePerf) : 0ull,
+                                 rs ? (rs->codeTicks - rsPrev.codeTicks) * 1000.0 / (double)freq.QuadPart / framesSincePerf : 0.0);
                         if (rs) rsPrev = *rs;
+                        syncPrev = sys->rsp.syncs;
                     }
                 }
                 if (js)

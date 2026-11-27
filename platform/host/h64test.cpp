@@ -1104,6 +1104,7 @@ static int run_rom(const char *path, int argc, char **argv, int first)
            sys->vi.frames, (double)sys->cpu.cycles / 93750000.0, (unsigned long long)sys->cpu.instructions,
            sys->rsp.tasks, sys->rsp.hleTasks, (unsigned long long)sys->rsp.instructions, (unsigned long long)sys->dpCommands);
     if (sys->rsp.loopSkipped) printf("[run] RSP wait loops: %llu instructions skipped\n", (unsigned long long)sys->rsp.loopSkipped);
+    if (sys->rsp.syncs) printf("[run] RSP catch-ups: %llu\n", (unsigned long long)sys->rsp.syncs);
     if (h64_rsp_jit_stats(sys))
     {
         const H64RspJitStats *rs = h64_rsp_jit_stats(sys);
@@ -1129,6 +1130,11 @@ static int run_rom(const char *path, int argc, char **argv, int first)
                     while (k > 0 && rs->vecOps[best[k - 1][0]][best[k - 1][1]] < v) { best[k][0] = best[k - 1][0]; best[k][1] = best[k - 1][1]; k--; }
                     best[k][0] = t; best[k][1] = n;
                 }
+            printf("[run] RSP COP0 helper calls (register: MFC0/MTC0):");
+            for (n = 0; n < 16; n++)
+                if (rs->cop0Ops[0][n] || rs->cop0Ops[1][n])
+                    printf(" %u: %llu/%llu", n, (unsigned long long)rs->cop0Ops[0][n], (unsigned long long)rs->cop0Ops[1][n]);
+            printf("\n");
             printf("[run] RSP vector ops interpreted:");
             for (n = 0; n < nb; n++) printf(" %s %02X %llu", kind[best[n][0]], best[n][1], (unsigned long long)rs->vecOps[best[n][0]][best[n][1]]);
             printf("\n");
