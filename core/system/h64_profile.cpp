@@ -488,6 +488,11 @@ static void apply_idle_yield(H64System *sys)
     // Only with libdragon's own IPL3 (no known CIC): MK64 Amped Up keeps
     // "NEDE" but is a libultra game.
     sys->options.dpcMerge = sys->options.libdragonWait && sys->rom.cic == H64_CIC_UNKNOWN;
+    // SSF2T 64 polls PI_STATUS while the RSP runs: each read made the RSP
+    // catch up a few cycles (~2000 catch-ups a frame). Here the RSP falls
+    // behind on those reads (not exact: its interrupts can arrive up to a
+    // slice later); the user's choice for this game only (2026-11-27).
+    sys->options.rspLazyPiRead = sys->options.dpcMerge && !strcmp(sys->rom.name, "SSF2T64");
     for (i = 0; i < sizeof(s_countWait) / sizeof(s_countWait[0]); i++)
         if (!memcmp(sys->rom.gameCode, s_countWait[i].code, 3))
         {

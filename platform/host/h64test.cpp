@@ -611,7 +611,7 @@ static int run_rom(const char *path, int argc, char **argv, int first)
     int useJit = 0, lockstep = 0, noRdp = 0, hleAudio = 0, hleGfx = 0, nullRenderer = 0;
     u32 asyncCycles = 0;
     u32 traceFrames = 0, traceStep = 0;
-    int noDpcMerge = 0;
+    int noDpcMerge = 0, noLazyPi = 0;
     int jitOps = 0, noJitFpu = 0, cpi = 1, cpiGiven = 0, noLink = 0, noRegCache = 0, noFpCache = 0, fastFpu = 0, fullExits = 0, noSuper = 0, noRspLoopSkip = 0, rspJit = 0, rspJitCheck = 0, noStatusFast = 0;
     H64System *ref = 0;
     int i, frames = 600, dillon = 0, info = 0, state = 0, result = 0;
@@ -750,6 +750,7 @@ static int run_rom(const char *path, int argc, char **argv, int first)
         else if (!strcmp(argv[i], "--no-rsp-loop-skip")) noRspLoopSkip = 1;
         else if (!strcmp(argv[i], "--rsp-jit")) rspJit = 1;
         else if (!strcmp(argv[i], "--no-dpc-merge")) noDpcMerge = 1;
+        else if (!strcmp(argv[i], "--no-rsp-lazy-pi")) noLazyPi = 1;
         else if (!strcmp(argv[i], "--dpc-merge")) noDpcMerge = -1;
         else if (!strcmp(argv[i], "--rsp-jit-check")) { rspJit = 1; rspJitCheck = 1; }
         else if (!strcmp(argv[i], "--cpi") && i + 1 < argc) { cpi = atoi(argv[++i]); cpiGiven = 1; }
@@ -917,6 +918,7 @@ static int run_rom(const char *path, int argc, char **argv, int first)
     sys->options.hleGfx = hleGfx;
     sys->options.rspNoLoopSkip = noRspLoopSkip;
     if (noDpcMerge) sys->options.dpcMerge = noDpcMerge < 0;   // --no-dpc-merge / --dpc-merge (A/B)
+    if (noLazyPi) sys->options.rspLazyPiRead = 0;               // --no-rsp-lazy-pi (A/B)
     if (ref)
     {
         // --lockstep: the reference runs with the same settings, the game

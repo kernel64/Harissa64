@@ -1453,6 +1453,7 @@ static int RunGame(IDirect3DDevice9 *dev, Config *c, const char *romPath)
     // Per-game settings (core/system/h64_profile.cpp); the ini may still force late parse.
     h64_apply_game_profile(sys);
     if (!c->dpcMerge) sys->options.dpcMerge = 0;
+    if (!c->rspLazyPi) sys->options.rspLazyPiRead = 0;
     CheatsLoad(sys, c);
     s_cheatSel = 0;
     s_achSel = 0;
