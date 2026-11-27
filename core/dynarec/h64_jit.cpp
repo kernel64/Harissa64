@@ -432,6 +432,40 @@ void h64_jit_run_one(H64System *sys)
         cpu->instructions += k;
         j->stats.idleSkipped += k;
     }
+    // A Count wait loop (h64_jit_count_wait), from its head: only the turns
+    // that certainly loop again are skipped. Turn j reads Count at cycles +
+    // j * L; k is the largest count of turns such that turn k itself (read a
+    // few cycles later still) loops, so every skipped turn would have looped
+    // and the Count reads after the skip are the ones the turns would make.
+    if (b->idle == 5 && b->valid && !cpu->branchPending && !interrupt_pending(cpu) && sys->sched.next != H64_NEVER &&
+        sys->sched.next > cpu->cycles + 8 * cpu->cpi && b->paddr + 16 <= H64_RDRAM_SIZE)
+    {
+        u32 w[4], k4, rY, order, branch;
+        for (k4 = 0; k4 < 4; k4++) w[k4] = h64_load_be32(sys->rdram + b->paddr + 4 * k4);
+        if (h64_jit_count_wait(w, b->vpc, &rY, &order, &branch))
+        {
+            u64 L = 4ull * cpu->cpi, lo = 0, hi = (sys->sched.next - cpu->cycles) / L, k;
+            u32 y = (u32)cpu->gpr[rY];
+            if (hi) hi--;
+            if (hi > (1u << 24)) hi = 1u << 24;
+            while (lo < hi)
+            {
+                u64 mid = (lo + hi + 1) >> 1;
+                u32 count = (u32)((cpu->cycles + mid * L + 4 * cpu->cpi) >> 1) + cpu->countOffset;
+                s32 v = (s32)(order ? y - count : count - y);
+                int loops = branch == 0 ? v < 0 : branch == 1 ? v >= 0 : branch == 6 ? v <= 0 : v > 0;
+                if (loops) lo = mid;
+                else hi = mid - 1;
+            }
+            k = lo;
+            if (k)
+            {
+                cpu->cycles += k * L;
+                cpu->instructions += k * 4;
+                j->stats.idleSkipped += k * 4;
+            }
+        }
+    }
     // Run the block only if no event falls inside it; otherwise one step.
     if (sys->sched.next < cpu->cycles + (u64)b->insns * cpu->cpi)
     {
@@ -470,7 +504,9 @@ void h64_jit_run_one(H64System *sys)
     // Idle loop: skip whole iterations up to the next event. Nothing can
     // change the loop's outcome before an event (interrupts, DMA, the RSP
     // and the VI all arrive through the scheduler), so this equals running them.
-    if (b->idle && b->valid && cpu->pc == (u64)(s64)(s32)b->vpc && !cpu->branchPending && !interrupt_pending(cpu) &&
+    // Count waits (5) only loop while Count is short of their target: skipped
+    // before the block, by their own test.
+    if (b->idle && b->idle != 5 && b->valid && cpu->pc == (u64)(s64)(s32)b->vpc && !cpu->branchPending && !interrupt_pending(cpu) &&
         sys->sched.next != H64_NEVER && sys->sched.next > cpu->cycles)
     {
         u64 k = (sys->sched.next - cpu->cycles) / ((u64)b->insns * cpu->cpi);

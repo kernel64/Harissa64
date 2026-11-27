@@ -2717,6 +2717,30 @@ static void classify_idle(H64JitBlock *b, const u32 *ops, u32 n)
             b->pollSize = size;
         }
     }
+    else if (n == 4 && ops[3] == 0 && (ops[1] >> 26) == 0x00 && plain_branch_to(ops[2], pc + 8, pc))
+    {
+        // "lw rX, off(base); subu rD, rX, rY; bltz rD, self; nop" (XvSF 64's
+        // frame limiter waits on a tick counter: ~2/3 of the console's CPU
+        // time): an ALU op without traps on the loaded word and a register
+        // the loop doesn't write, then a branch on its result (and such a
+        // register). Each turn writes rX and rD with the same values.
+        u32 lop = ops[0] >> 26, rX = (ops[0] >> 16) & 31, base = (ops[0] >> 21) & 31;
+        u32 f = ops[1] & 0x3F, rs = (ops[1] >> 21) & 31, rt = (ops[1] >> 16) & 31, rD = (ops[1] >> 11) & 31;
+        u32 rY = rs == rX ? rt : rs, bop = ops[2] >> 26, bs = (ops[2] >> 21) & 31, bt = (ops[2] >> 16) & 31;
+        u32 size = lop == 0x20 || lop == 0x24 ? 1 : lop == 0x21 || lop == 0x25 ? 2 : lop == 0x23 || lop == 0x27 ? 4 : 0;
+        int alu = f == 0x21 || f == 0x23 || f == 0x24 || f == 0x25 || f == 0x26 || f == 0x2A || f == 0x2B;   // ADDU SUBU AND OR XOR SLT SLTU
+        int brOk;
+        if (bop == 0x01 || bop == 0x06 || bop == 0x07) brOk = bs == rD;            // BLTZ/BGEZ, BLEZ, BGTZ on rD
+        else brOk = (bs == rD && bt != rX && bt != rD) || (bt == rD && bs != rX && bs != rD);   // BEQ/BNE rD, a constant register
+        if (size && alu && brOk && rX != 0 && rD != 0 && (rs == rX || rt == rX) && rY != rX && rY != rD &&
+            base != rX && base != rD && ((ops[1] >> 6) & 31) == 0)
+        {
+            b->idle = 2;
+            b->pollBase = base;
+            b->pollOff = (s32)(s16)(ops[0] & 0xFFFF);
+            b->pollSize = size;
+        }
+    }
 }
 
 // A branch the block may go on after (emit_side_branch): conditional,
@@ -2759,6 +2783,28 @@ static int libdragon_wait_head(H64System *sys, u32 pc, u32 paddr)
             return 1;   // beqz v0, <head>
     }
     return 0;
+}
+
+// A frame limiter on Count: "mfc0 rX, Count; subu rD, rX, rY (or rY, rX);
+// bltz/bgez/blez/bgtz rD, <mfc0>; nop or a load into rX/rD" (SF2 Collection,
+// WWF Wrestlefest: 30-75 % of the console's CPU time). The mfc0 ends its
+// block, so the loop is found from its head: h64_jit.cpp skips the turns
+// Count certainly loops for (exact), after checking the three words again.
+int h64_jit_count_wait(const u32 *w, u32 pc, u32 *rY, u32 *order, u32 *branch)
+{
+    u32 rX = (w[0] >> 16) & 31, rs = (w[1] >> 21) & 31, rt = (w[1] >> 16) & 31, rD = (w[1] >> 11) & 31;
+    u32 bop = w[2] >> 26, bs = (w[2] >> 21) & 31, brt = (w[2] >> 16) & 31;
+    u32 sop = w[3] >> 26, sbase = (w[3] >> 21) & 31, srt = (w[3] >> 16) & 31;
+    int slotOk = w[3] == 0 || ((sop == 0x23 || sop == 0x37) && (srt == rX || srt == rD) && sbase != rX && sbase != rD && sbase != 0);
+    if ((w[0] & 0xFFE0FFFFu) != 0x40004800u || (w[1] & 0xFC0007FFu) != 0x00000023u || !plain_branch_to(w[2], pc + 8, pc))
+        return 0;
+    if (rX == 0 || rD == 0 || (rs == rX) == (rt == rX) || (rs == rX ? rt : rs) == rD || bs != rD || !slotOk ||
+        !(bop == 0x01 || bop == 0x06 || bop == 0x07))
+        return 0;
+    *rY = rs == rX ? rt : rs;
+    *order = rs == rX ? 0 : 1;                  // 0: Count - rY, 1: rY - Count
+    *branch = bop == 0x01 ? brt : bop;          // 0 BLTZ, 1 BGEZ, 6 BLEZ, 7 BGTZ
+    return 1;
 }
 
 static int block_starts_at(const H64Jit *j, u32 pc)
@@ -3028,6 +3074,18 @@ H64JitBlock *h64_jit_compile(H64System *sys, u32 pc, u32 paddr)
     if (g.native && sys->options.idleYieldPc && pc == sys->options.idleYieldPc) b->idle = 3;
     if (g.native && sys->options.countWaitPc && pc == sys->options.countWaitPc) b->idle = 4;
     if (g.native && sys->options.libdragonWait && !b->idle && libdragon_wait_head(sys, pc, paddr)) b->idle = 4;
+    if (g.native && !b->idle && paddr + 16 <= H64_RDRAM_SIZE && (paddr & 0xFFF) <= 0xFF0)
+    {
+        u32 w[4], k, rY, order, branch;
+        for (k = 0; k < 4; k++) w[k] = h64_load_be32(sys->rdram + paddr + 4 * k);
+        if (h64_jit_count_wait(w, pc, &rY, &order, &branch))
+        {
+            b->idle = 5;
+            b->pollBase = rY;
+            b->pollSize = order;
+            b->pollOff = (s32)branch;
+        }
+    }
     b->fn = 0;
     if (j->dumpFile)
     {
