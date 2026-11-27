@@ -1532,6 +1532,53 @@ static int emit_mem_fast(Gen *g, u32 op, u32 *slow, u32 *nSlowOut)
     H64PpcCode *c = &g->c;
     u32 opc = op >> 26, rs = (op >> 21) & 31, rt = (op >> 16) & 31, size, store = 0, nSlow = *nSlowOut, fpu = 0;
     s32 simm = (s32)(s16)(op & 0xFFFF);
+    if ((opc == 0x22 || opc == 0x26) && rt != 0)
+    {
+        // LWL / LWR (the 68000 cores of the libdragon arcade ports fetch
+        // unaligned words this way: ~1500 interpreted a frame). The aligned
+        // word through the usual RDRAM check, merged as h64_cpu.cpp does:
+        // LWL: SEXT32((old & ~(~0 << sh)) | (w << sh)), sh = 8 * (a & 3);
+        // LWR: sh = 8 * (3 - (a & 3)); sh = 0: SEXT32(w); else bits 32..63
+        // kept and (old & ~(~0u >> sh)) | (w >> sh) in the low word.
+        u32 old, d;
+        ppc_addi(c, 3, src_gpr(g, rs, 3), simm);
+        ppc_andi_(c, 7, 3, 3);                          // a & 3 (r7 survives rtCheck)
+        ppc_rldicr(c, 3, 3, 0, 61);                     // the aligned address, 64-bit
+        ppc_branch_to(c, g->sys->jit->rtCheck[0][2], 1);
+        slow[nSlow++] = ppc_bc_fwd(c, 4, 0, PPC_EQ);
+        ppc_lwzx(c, 5, JR_RDRAM, 4);                    // w
+        if (opc == 0x26) ppc_xori(c, 7, 7, 3);
+        ppc_rlwinm(c, 6, 7, 3, 0, 28);                  // sh
+        ppc_li(c, 9, -1);
+        old = src_gpr(g, rt, 8);
+        if (opc == 0x22)
+        {
+            ppc_slw(c, 9, 9, 6);                        // ~0 << sh (low word)
+            ppc_slw(c, 10, 5, 6);
+            ppc_andc(c, 11, old, 9);
+            ppc_or(c, 11, 11, 10);
+            d = dst_gpr(g, rt, 12);
+            ppc_extsw(c, d, 11);
+        }
+        else
+        {
+            u32 full, done;
+            ppc_srw(c, 9, 9, 6);                        // ~0u >> sh (zero-extended)
+            ppc_srw(c, 10, 5, 6);
+            ppc_andc(c, 11, old, 9);                    // keeps bits 32..63
+            ppc_or(c, 11, 11, 10);
+            ppc_cmpwi(c, 0, 6, 0);
+            full = ppc_bc_fwd(c, 4, 0, PPC_EQ);         // bne: partial
+            ppc_extsw(c, 11, 5);                        // the whole word: sign-extended
+            ppc_patch_here(c, full);
+            d = dst_gpr(g, rt, 12);
+            ppc_mr(c, d, 11);
+            (void)done;
+        }
+        dst_done(g, d, rt);
+        *nSlowOut = nSlow;
+        return 1;
+    }
     switch (opc)
     {
     case 0x31: size = 4; fpu = 1; break;               // LWC1
