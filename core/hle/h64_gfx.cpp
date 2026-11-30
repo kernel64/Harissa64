@@ -1077,6 +1077,128 @@ static void load_vertices_fmt(H64Gfx *g, u32 phys, u32 n, u32 v0, int fmt)
 // computed the compiler read each one back from memory right after storing it
 // (load-hit-store stalls, ~40 cycles each on the Xbox 360: ~3000 cycles a
 // vertex in Conker's cutscenes).
+// The common case in a loop of its own: 16-byte vertices, with their colour
+// or lit by directional lights (no texture generation), no F3DAM
+// coordinates, no G_ALIGHT. The general loop below handles every format and
+// mode; on the Xbox 360 it ran out of registers and spilled values to the
+// stack it read back at once (load-hit-store stalls): ~1300 cycles a vertex in
+// Star Revenge 4.9 (~40000 lit vertices a frame). Same expressions in the
+// same order as the general loop: same results. The caller checks that the
+// vertices neither start on an odd byte nor cross the end of RDRAM's 8 MB
+// window (the per-field masks of rd8/rdf16 then change nothing).
+static void load_vertices_plain(H64Gfx *g, const float m[4][4], float ldir[][3], u32 phys, u32 n, u32 v0, u32 gm)
+{
+    // Lights: directions in model space (from the caller), colours, ambient last.
+    float lx[8], ly[8], lz[8], lr[8], lg[8], lb[8], ar = 0, ag = 0, ab = 0;
+    const int lit = (gm & GM_LIGHTING) != 0;
+    int nl = 0, l;
+    if (lit)
+    {
+        int nLights = g->numLights;
+        for (l = 0; l < nLights && l < 8; l++)
+        {
+            lx[l] = ldir[l][0];
+            ly[l] = ldir[l][1];
+            lz[l] = ldir[l][2];
+            lr[l] = g->lightCol[l][0];
+            lg[l] = g->lightCol[l][1];
+            lb[l] = g->lightCol[l][2];
+        }
+        nl = l;
+        ar = g->lightCol[nLights][0];
+        ag = g->lightCol[nLights][1];
+        ab = g->lightCol[nLights][2];
+    }
+    const u8 *p = g->sys->rdram + phys;
+    GfxVtx *v = &g->vtx[v0], *end = v + n;
+    const float texS = g->texScaleS, texT = g->texScaleT, fogMul = g->fogMul, fogOff = g->fogOff, cr = g->clipRatio;
+    const float vs0 = g->vscale[0], vs1 = g->vscale[1], vs2 = g->vscale[2], vt0 = g->vtrans[0], vt1 = g->vtrans[1], vt2 = g->vtrans[2];
+    const float xc = g->sys->options.gfxKeepOffscreen ? 0.75f : 1.0f;   // 16:9 widescreen: see the general loop
+    const float m00 = m[0][0], m01 = m[0][1], m02 = m[0][2], m03 = m[0][3], m10 = m[1][0], m11 = m[1][1], m12 = m[1][2], m13 = m[1][3];
+    const float m20 = m[2][0], m21 = m[2][1], m22 = m[2][2], m23 = m[2][3], m30 = m[3][0], m31 = m[3][1], m32 = m[3][2], m33 = m[3][3];
+    const int fog = (gm & GM_FOG) != 0, noNear = g->uc->noNear, f3x = g->uc->f3x;
+    const u32 vpGen = g->vpGen;
+    for (; v < end; v++, p += 16)
+    {
+        float px = s_s8f[p[0]] * 256.0f + s_u8f[p[1]], py = s_s8f[p[2]] * 256.0f + s_u8f[p[3]];
+        float pz = s_s8f[p[4]] * 256.0f + s_u8f[p[5]];
+        float s = s_s8f[p[8]] * 256.0f + s_u8f[p[9]], t = s_s8f[p[10]] * 256.0f + s_u8f[p[11]];
+        float r, gg, b, al = s_u8f[p[15]], nx = 0, ny = 0, nz = 0;
+        float x, y, z, w, xw, spx = 0, spy = 0, spz = 0, siw = 0;
+        u32 clip = 0, proj = 0;
+        if (lit)
+        {
+            nx = s_s8n[p[12]];
+            ny = s_s8n[p[13]];
+            nz = s_s8n[p[14]];
+            r = ar;
+            gg = ag;
+            b = ab;
+            for (l = 0; l < nl; l++)
+            {
+                // if (d > 0) adds, as the general loop: d = 0 or a NaN adds an exact 0.
+                float d = nx * lx[l] + ny * ly[l] + nz * lz[l];
+                d = fsel(d, d, 0.0f);
+                r += lr[l] * d;
+                gg += lg[l] * d;
+                b += lb[l] * d;
+            }
+            r = r > 255.0f ? 255.0f : r;
+            gg = gg > 255.0f ? 255.0f : gg;
+            b = b > 255.0f ? 255.0f : b;
+        }
+        else
+        {
+            r = s_u8f[p[12]];
+            gg = s_u8f[p[13]];
+            b = s_u8f[p[14]];
+        }
+        x = px * m00 + py * m10 + pz * m20 + m30;
+        y = px * m01 + py * m11 + pz * m21 + m31;
+        z = px * m02 + py * m12 + pz * m22 + m32;
+        w = px * m03 + py * m13 + pz * m23 + m33;
+        if (fog && w > 0)
+        {
+            float f = z / w * fogMul + fogOff;
+            al = f < 0 ? 0.0f : f > 255.0f ? 255.0f : f;
+        }
+        xw = x * xc;
+        if (xw > w) clip |= CL_POSX;
+        if (xw < -w) clip |= CL_NEGX;
+        if (y > w) clip |= CL_POSY;
+        if (y < -w) clip |= CL_NEGY;
+        if (w < 0.01f) clip |= CL_W;
+        if (x > cr * w || x < -cr * w || y > cr * w || y < -cr * w) clip |= CL_GUARD;
+        if (w >= 0.0001f && (noNear || z >= -w))
+        {
+            float iw = 1.0f / w;
+            spx = vt0 + vs0 * x * iw;
+            spy = vt1 - vs1 * y * iw;
+            spz = (vt2 + vs2 * z * iw) * 32.0f;
+            if (f3x && spz < 0) spz = 0;
+            siw = iw;
+            proj = 1;
+            if (spx >= -1000.0f && spx <= 2000.0f && spy >= -1000.0f && spy <= 2000.0f) proj = 2;
+        }
+        // Written once, at the end (nothing above reads the vertex array).
+        v->x = x; v->y = y; v->z = z; v->w = w;
+        v->r = r; v->g = gg; v->b = b; v->a = al;
+        v->s = s * texS;
+        v->t = t * texT;
+        v->nx = nx; v->ny = ny; v->nz = nz;
+        v->clip = clip;
+        v->xyOverride = v->zOverride = v->stOverride = 0;
+        v->projGen = proj == 2 ? vpGen : 0;
+        if (proj)
+        {
+            v->px = spx;
+            v->py = spy;
+            v->pz = spz;
+            v->iw = siw;
+        }
+    }
+}
+
 static void load_vertices_body(H64Gfx *g, u32 phys, u32 n, u32 v0, int fmt)
 {
     u32 i, stride = fmt == VF_PD ? 12 : fmt == VF_DKR ? 10 : 16;
@@ -1121,6 +1243,12 @@ static void load_vertices_body(H64Gfx *g, u32 phys, u32 n, u32 v0, int fmt)
 #if defined(_XBOX)
     if (cbfd) cbfd_prepare(g, ldir, lc, &cvec);
 #endif
+    if (fmt == VF_STD && !((gm & GM_LIGHTING) && (gm & GM_TEXGEN)) && !g->uc->am && !alight && !(phys & 1) &&
+        (phys & 0x7FFFFF) == phys && phys + n * 16 <= 0x800000)
+    {
+        load_vertices_plain(g, m, ldir, phys, n, v0, gm);
+        return;
+    }
     if ((gm & GM_TEXGEN) && f3x)
     {
         f3x_model_dir(g->mv[g->mvi], g->lookat[0], look[0]);
