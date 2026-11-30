@@ -429,6 +429,18 @@ void h64_apply_game_profile(H64System *sys)
     sys->options.gfxLodTile = (extra & H64_GX_LOD_TILE) != 0;
     sys->options.gfxSoftSprites = (extra & H64_GX_SOFT_SPRITES) != 0;
     sys->options.gfxScreenBlend = (extra & H64_GX_SCREEN_BLEND) != 0;
+    // Star Revenge 4.9 (an SM64 hack, game code NSM like SM64 itself): ~40000
+    // vertices and 18000 triangles a frame, the CPU waited ~15 ms a frame for
+    // the display list's parse (41 VI/s on the user's state). Its lists live
+    // in SM64's two graphics pools, so the next task's frame does not rewrite
+    // the one being parsed: late parse, 41 -> 59 VI/s, checked on the console
+    // running, jumping and in the pause menu (no wrong guess logged). Only this
+    // ROM: SM64's own late parse was never checked again.
+    if (!strcmp(sys->rom.name, "Star Revenge 4.9"))
+    {
+        sys->options.gfxLateParse = 1;
+        H64_INFO("[profile] Star Revenge 4.9: late display list parse");
+    }
     if (name) H64_INFO("[profile] %s: flags %X%s", name, f, extra ? " (+ extra options)" : "");
 }
 

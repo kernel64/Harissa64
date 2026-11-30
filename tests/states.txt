@@ -72,3 +72,5 @@ lib_ssf2t|SSF2T 64.z64|lib_ssf2t.h64s|120|A@10-13,A@40-43,DR@20-50
 # SM64 hacks on F3DEX3 (graphics HLE run_f3dex3), states made on the PC (2026-11-27)
 f3x_rtyi|SM64 Hack - RTYI Demo 2.z64|f3x_rtyi.h64s|120|
 f3x_ma2|SM64 Hack - Mario Adventure 2 HF7.z64|f3x_ma2.h64s|120|
+# Star Revenge 4.9 (SM64 hack, ~40000 vertices a frame; late parse by ROM name), the user's state 1 (2026-11-30)
+sr49_user1|SM64 Hack - Star Revenge 4.9.z64|sr49_user1.h64s|120|
