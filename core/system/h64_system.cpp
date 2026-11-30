@@ -14,7 +14,7 @@ int h64_system_init(H64System *sys, const u8 *romFile, u32 romSize, const H64Opt
     memset(sys, 0, sizeof(*sys));
     if (opt) sys->options = *opt;
     else { sys->options.hleBoot = 1; sys->options.emux = 1; }
-    sys->rdram = (u8 *)h64_big_alloc(H64_RDRAM_SIZE);   // large pages on the Xbox 360
+    sys->rdram = (u8 *)h64_big_alloc(H64_RDRAM_SIZE + H64_RDRAM_SINK);   // large pages on the Xbox 360
     if (!sys->rdram)
         return -1;
     sys->save = (H64SaveMem *)malloc(sizeof(H64SaveMem));

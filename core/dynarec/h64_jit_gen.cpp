@@ -846,8 +846,34 @@ void h64_jit_emit_runtime(H64System *sys)
             }
             ppc_rlwinm(c, 4, 3, 0, 3, 31);        // physical address
             phys = ppc_b_fwd(c);
-            // TLB-mapped: the page as the interpreter last translated it.
             ppc_patch_here(c, mapped);
+            if (st)
+            {
+                // A KSEG0/1 store to 0x00800000-0x03EFFFFF (nothing there: the
+                // bus drops it, no side effect) writes the sink after RDRAM.
+                // StarCraft 64's intro movie decoder writes ~140000 bytes a
+                // frame from 0x80800000: through the interpreter, 18.8 VI/s.
+                u32 notKseg, notGap;
+                ppc_rlwinm(c, 5, 3, 0, 0, 1);         // addr & 0xC0000000
+                ppc_xoris(c, 5, 5, 0x8000);
+                ppc_cmpwi(c, 0, 5, 0);
+                notKseg = ppc_bc_fwd(c, 4, 0, PPC_EQ);
+                ppc_rlwinm(c, 5, 3, 12, 23, 31);      // physical address >> 20 (MB)
+                ppc_addi(c, 5, 5, -8);
+                ppc_cmplwi(c, 0, 5, 0x3F - 8);        // 8 MB <= paddr < 0x03F00000
+                notGap = ppc_bc_fwd(c, 4, 0, PPC_LT);
+                if (sz)
+                {
+                    ppc_andi_(c, 5, 3, (1u << sz) - 1);
+                    ppc_put(c, 0x4C820020u);          // bnelr: unaligned (address error)
+                }
+                ppc_lis(c, 4, (s32)(H64_RDRAM_SIZE >> 16));   // the sink
+                ppc_cmpw(c, 0, 4, 4);                 // eq
+                ppc_blr(c);
+                ppc_patch_here(c, notKseg);
+                ppc_patch_here(c, notGap);
+            }
+            // TLB-mapped: the page as the interpreter last translated it.
             ppc_rlwinm(c, 5, 3, 0, 0, 19);        // the page
             ppc_ori(c, 5, 5, 1);
             ppc_rlwinm(c, 6, 3, 22, 22, 29);      // (address >> 12 & 255) * 4

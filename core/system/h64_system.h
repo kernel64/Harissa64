@@ -13,6 +13,9 @@
 #include "../scheduler/h64_scheduler.h"
 
 #define H64_RDRAM_SIZE 0x800000u   // 8 MB (with the Expansion Pak)
+// Bytes allocated after RDRAM that nothing reads: the recompiler's native
+// stores to the unmapped 0x00800000-0x03EFFFFF land there (the bus drops them).
+#define H64_RDRAM_SINK 64u
 
 // MI interrupt bits (MI_INTR / MI_MASK).
 #define MI_INTR_SP 0x01u
