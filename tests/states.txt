@@ -74,3 +74,8 @@ f3x_rtyi|SM64 Hack - RTYI Demo 2.z64|f3x_rtyi.h64s|120|
 f3x_ma2|SM64 Hack - Mario Adventure 2 HF7.z64|f3x_ma2.h64s|120|
 # Star Revenge 4.9 (SM64 hack, ~40000 vertices a frame; late parse by ROM name), the user's state 1 (2026-11-30)
 sr49_user1|SM64 Hack - Star Revenge 4.9.z64|sr49_user1.h64s|120|
+# Issues 33/34: the user's states (2026-11-30)
+i34_sc_movie|StarCraft 64 (U).zip|i34_sc_user1.h64s|120|
+i34_bk_water|Banjo-Kazooie (U) (V1.0).zip|i34_bk_water.h64s|120|Y=-80@10-120,B@60-64,B@100-104
+i33_ge_s1|GoldenEye 007 (U).zip|i33_ge_s1.h64s|120|
+i33_ge_s2|GoldenEye 007 (U).zip|i33_ge_s2.h64s|120|
