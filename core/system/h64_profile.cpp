@@ -280,6 +280,15 @@ static const GameProfile s_profiles[] = {
     // keeps the RSP busy 200000 cycles or more (the worker's 400000) and the
     // game never starts another one (host: h64test --async 200000).
     { "NCS", "S.C.A.R.S.", H64_GP_SHORT_GFX_TASK },
+    // Its intro rewrites the blood texture about 150000 cycles into each
+    // graphics task. With the worker's 400000, the display list's parse
+    // could copy the texture after the CPU had written the next frame's
+    // blood: red lines and a red band at the bottom of the gun barrel (only
+    // from the boot, in motion). Tasks end at 100000 cycles: the CPU waits for
+    // the parse before it writes (h64test --async 100000: the snapshot and
+    // RDRAM agree at each task end over the whole intro; 400000: up to 2000
+    // bytes differ).
+    { "NGE", "GoldenEye 007", H64_GP_SHORT_GFX_TASK },
     // Writes its display list while the RSP runs it: the list branches to
     // itself until the CPU writes more. The HLE ran into it and left every
     // such task to the LLE RSP (~12 M RSP instructions a second). The lists
