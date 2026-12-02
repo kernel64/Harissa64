@@ -79,3 +79,5 @@ i34_sc_movie|StarCraft 64 (U).zip|i34_sc_user1.h64s|120|
 i34_bk_water|Banjo-Kazooie (U) (V1.0).zip|i34_bk_water.h64s|120|Y=-80@10-120,B@60-64,B@100-104
 i33_ge_s1|GoldenEye 007 (U).zip|i33_ge_s1.h64s|120|
 i33_ge_s2|GoldenEye 007 (U).zip|i33_ge_s2.h64s|120|
+sc_advisor|StarCraft 64 (U).zip|sc_user_s1.h64s|120|
+sc_mission|StarCraft 64 (U).zip|sc_mission.h64s|120|

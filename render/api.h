@@ -33,6 +33,23 @@ enum
     H64_TRI_SHADE = 4      // bit 2
 };
 
+// An S2DEX background (G_BG_1CYC / G_BG_COPY) as a whole: the picture in
+// RDRAM and where it goes. The strips that draw it follow anyway (see
+// H64Renderer.background).
+struct H64RenderBg
+{
+    u32 addr;                  // RDRAM address of the picture's first line
+    u32 fmt, siz, pal;         // RDP texture format, texel size, palette (4-bit)
+    u32 strideW;               // texels from one line to the next
+    u32 imageW, imageH;        // the picture, texels
+    s32 imageX, imageY;        // its first texel drawn, s10.5
+    s32 frameX, frameY;        // the screen rectangle, 10.2 (top-left)
+    s32 frameW, frameH;
+    s32 scaleW, scaleH;        // texels per pixel, 5.10
+    u32 copy;                  // 1: copy mode (G_BG_COPY), else 1-cycle
+    u32 pad[2];
+};
+
 struct H64Renderer
 {
     void *user;
@@ -46,6 +63,11 @@ struct H64Renderer
     // Optional: the machine state was replaced (save state loaded): drop
     // everything derived from RDRAM (cached frames, textures).
     void (*reset)(void *user);
+    // Optional (profile gfxBgWhole): an S2DEX background follows, its strips
+    // (loads and rectangles) up to a call with bg NULL. A renderer that draws
+    // it whole may skip those strips' loads and rectangles (their state
+    // commands still matter); else it ignores both calls.
+    void (*background)(void *user, const H64RenderBg *bg);
 };
 
 #endif

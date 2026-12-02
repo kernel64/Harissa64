@@ -41,3 +41,6 @@ f3x_rtyi|SM64 Hack - RTYI Demo 2.z64|f3x_rtyi.h64s|0||60|
 f3x_ma2|SM64 Hack - Mario Adventure 2 HF7.z64|f3x_ma2.h64s|0||60|
 # Star Revenge 4.9: the user's state 1, running then the pause menu
 sr49_run|SM64 Hack - Star Revenge 4.9.z64|sr49_user1.h64s|0|Y=80@60-500,X=40@200-300,A@320-325,START@700-704,START@1000-1004|1100|
+# StarCraft 64: the user's state 1, the Advisor screen (backgrounds drawn whole) then the mission map after START (8-bit map in the 16-bit frames: no copy back)
+sc_advisor|StarCraft 64 (U).zip|sc_user_s1.h64s|0||300|
+sc_map|StarCraft 64 (U).zip|sc_user_s1.h64s|0|START@30-35|600|

@@ -147,6 +147,12 @@ struct H64Options
                             // gfxSkipZImage) drawing into the depth image's memory done in software instead of skipped
     int gfxScreenBlend;     // GPU renderer (game profile): 2 cycles (1 - T) * COMBINED + T with T the frame behind the
                             // pixel (loaded from the colour image) blended by the GPU (Mario Tennis's ball glow)
+    int gfxCopyBackSameSize; // GPU renderer (game profile): a texture load copies a GPU image back only when its texels
+                             // are as big as the image's pixels (StarCraft 64 keeps 8-bit map data in the lower half of
+                             // its 16-bit frames: the GPU picture copied over it garbled the map and crashed the game)
+    int gfxBgWhole;         // graphics HLE + a GPU renderer that takes it (game profile): each S2DEX background
+                            // (G_BG_1CYC, G_BG_COPY) is also described whole to the renderer, which may draw it as one
+                            // picture instead of its strips (StarCraft 64's menus: ~600 strips a frame, 30 VI/s)
     int gfxViLineStart;     // GPU renderer (game profile): among the frame slots holding the VI origin, the one where it
                             // falls at the start of a line (NBA in the Zone 2000's two frames side by side in one image)
     int viIntrLine0;        // game profile: the VI interrupt fires when a field starts (half-line 0), whatever

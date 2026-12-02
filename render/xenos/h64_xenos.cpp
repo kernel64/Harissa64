@@ -250,6 +250,9 @@ struct Xenos
     u8 staleTmem[512];  // per 64-bit TMEM word: written by a logged load from a GPU image, not since by another
     u32 staleCount;     // words set in staleTmem
     IDirect3DTexture9 *fbTex;   // set: bind_texture puts this image on unit 0 instead of decoding the tile
+    IDirect3DTexture9 *bgTex;   // set: get_texture gives this picture for tile 0 (bg_whole)
+    TexBinding bgBind;          // and its layout
+    int bgSkip;                 // a background was drawn whole: its strips' loads and rectangles are skipped
     float fbTexels[2];          // its N64 texels across [0, 1] (3-point filter sizes)
     struct { u32 gen; u32 rasterFlags; IDirect3DTexture9 *tex; TexBinding b; int chunk; u64 key; } memo[8];
     u64 lastTexKey;     // the cache key of lookup_texture's last texture
@@ -1308,6 +1311,7 @@ static IDirect3DTexture9 *get_texture(Xenos *x, u32 tileIndex, TexBinding *b)
     IDirect3DTexture9 *tex;
     u64 key;
     x->hdBound = 0;
+    if (x->bgTex && t == 0) { *b = x->bgBind; return x->bgTex; }   // bg_whole's picture
     if (x->win.active && x->win.tile == t) return lookup_texture(x, t, b);   // (lookup_texture marks the chunk)
     if (x->memo[t].gen == x->tmemGen && x->memo[t].rasterFlags == rf && x->memo[t].tex)
     {
@@ -1417,6 +1421,64 @@ static int arena_alloc(Xenos *x, u32 size, u32 *offset)
 
 static void resolve_loads(Xenos *x);
 
+// Uploads x->decodeBuf (w x h ARGB texels) as a texture for cache key `key`:
+// into the arena when it fits, else a pooled or new texture. 0: failed.
+static int upload_decoded(Xenos *x, u64 key, u32 w, u32 h, TexEntry *e)
+{
+    u32 y;
+    D3DLOCKED_RECT lr;
+    {
+        // Linear textures: rows 256-byte aligned, data 4 KB aligned.
+        u32 pitch = (w * 4 + 255) & ~255u, offset;
+        if (!(x->sys->options.gfxBigTexPool && pitch * h > ARENA_CHUNK / 2) && arena_alloc(x, pitch * h, &offset))
+        {
+            u64 c0 = h64_prof_now(x->sys);
+            IDirect3DTexture9 *t9 = new D3DTexture;
+            u8 *dst = x->arena + offset;
+            XGSetTextureHeader(w, h, 1, 0, D3DFMT_LIN_A8R8G8B8, (D3DPOOL)0, 0, XGHEADER_CONTIGUOUS_MIP_OFFSET, pitch, t9, NULL, NULL);
+            XGOffsetResourceAddress(t9, dst);
+            for (y = 0; y < h; y++) memcpy(dst + y * pitch, &x->decodeBuf[y * w], w * 4);
+            __sync();   // out of the write-combining buffers before the GPU reads it
+            e->tex = t9;
+            e->chunk = (int)(offset / ARENA_CHUNK);
+            x->arenaKeys[e->chunk].push_back(key);
+            x->arenaHeaders[e->chunk].push_back(t9);
+            x->stats.arenaTextures++;
+            x->stats.tCreate += h64_prof_now(x->sys) - c0;
+        }
+    }
+    if (!e->tex)
+    {
+        std::map<u32, std::vector<IDirect3DTexture9 *> >::iterator pit = x->pool.find((w << 16) | h);
+        if (pit != x->pool.end() && !pit->second.empty())
+        {
+            e->tex = pit->second.back();
+            pit->second.pop_back();
+            x->poolBytes -= w * h * 4;
+        }
+        else
+        {
+            u64 c0 = h64_prof_now(x->sys);
+            if (FAILED(x->dev->CreateTexture(w, h, 1, 0, D3DFMT_LIN_A8R8G8B8, D3DPOOL_DEFAULT, &e->tex, NULL)) || !e->tex)
+                return 0;
+            x->stats.textureCreates++;
+            x->stats.tCreate += h64_prof_now(x->sys) - c0;
+        }
+        {
+            u64 l0 = h64_prof_now(x->sys);
+            if (SUCCEEDED(e->tex->LockRect(0, &lr, NULL, 0)))
+            {
+                for (y = 0; y < h; y++)
+                    memcpy((u8 *)lr.pBits + y * lr.Pitch, &x->decodeBuf[y * w], w * 4);
+                e->tex->UnlockRect(0);
+            }
+            x->stats.tLock += h64_prof_now(x->sys) - l0;
+        }
+        x->textureBytes += w * h * 4;
+    }
+    return 1;
+}
+
 static IDirect3DTexture9 *lookup_texture(Xenos *x, u32 tileIndex, TexBinding *b)
 {
     const H64RdpState *st = x->st;
@@ -1426,7 +1488,6 @@ static IDirect3DTexture9 *lookup_texture(Xenos *x, u32 tileIndex, TexBinding *b)
     u32 rowBytes, rows, i, y;
     std::map<u64, TexEntry>::iterator it;
     TexEntry e;
-    D3DLOCKED_RECT lr;
     tile_layout(t, b, (st->rasterFlags & RS_COPY) != 0, x->sys->options.gfxMaskToTile, (st->rasterFlags & RS_TLUT) != 0);
     if (x->win.active && x->win.tile == (tileIndex & 7))
     {
@@ -1606,55 +1667,7 @@ static IDirect3DTexture9 *lookup_texture(Xenos *x, u32 tileIndex, TexBinding *b)
                      x->decodeBuf[3 % count], x->decodeBuf[count / 2]);
         }
     }
-    {
-        // Linear textures: rows 256-byte aligned, data 4 KB aligned.
-        u32 pitch = (b->w * 4 + 255) & ~255u, offset;
-        if (!(x->sys->options.gfxBigTexPool && pitch * b->h > ARENA_CHUNK / 2) && arena_alloc(x, pitch * b->h, &offset))
-        {
-            u64 c0 = h64_prof_now(x->sys);
-            IDirect3DTexture9 *t9 = new D3DTexture;
-            u8 *dst = x->arena + offset;
-            XGSetTextureHeader(b->w, b->h, 1, 0, D3DFMT_LIN_A8R8G8B8, (D3DPOOL)0, 0, XGHEADER_CONTIGUOUS_MIP_OFFSET, pitch, t9, NULL, NULL);
-            XGOffsetResourceAddress(t9, dst);
-            for (y = 0; y < b->h; y++) memcpy(dst + y * pitch, &x->decodeBuf[y * b->w], b->w * 4);
-            __sync();   // out of the write-combining buffers before the GPU reads it
-            e.tex = t9;
-            e.chunk = (int)(offset / ARENA_CHUNK);
-            x->arenaKeys[e.chunk].push_back(key);
-            x->arenaHeaders[e.chunk].push_back(t9);
-            x->stats.arenaTextures++;
-            x->stats.tCreate += h64_prof_now(x->sys) - c0;
-        }
-    }
-    if (!e.tex)
-    {
-        std::map<u32, std::vector<IDirect3DTexture9 *> >::iterator pit = x->pool.find((b->w << 16) | b->h);
-        if (pit != x->pool.end() && !pit->second.empty())
-        {
-            e.tex = pit->second.back();
-            pit->second.pop_back();
-            x->poolBytes -= b->w * b->h * 4;
-        }
-        else
-        {
-            u64 c0 = h64_prof_now(x->sys);
-            if (FAILED(x->dev->CreateTexture(b->w, b->h, 1, 0, D3DFMT_LIN_A8R8G8B8, D3DPOOL_DEFAULT, &e.tex, NULL)) || !e.tex)
-                return x->dummy;
-            x->stats.textureCreates++;
-            x->stats.tCreate += h64_prof_now(x->sys) - c0;
-        }
-        {
-            u64 l0 = h64_prof_now(x->sys);
-            if (SUCCEEDED(e.tex->LockRect(0, &lr, NULL, 0)))
-            {
-                for (y = 0; y < b->h; y++)
-                    memcpy((u8 *)lr.pBits + y * lr.Pitch, &x->decodeBuf[y * b->w], b->w * 4);
-                e.tex->UnlockRect(0);
-            }
-            x->stats.tLock += h64_prof_now(x->sys) - l0;
-        }
-        x->textureBytes += e.w * e.h * 4;
-    }
+    if (!upload_decoded(x, key, b->w, b->h, &e)) return x->dummy;
     x->textures[key] = e;
     x->lookupChunk = e.chunk;
     if (e.chunk >= 0) x->chunkUse[e.chunk] = x->presentCount;
@@ -4148,6 +4161,7 @@ static void xenos_reset(void *user)
     x->loadLog.clear();
     memset(x->staleTmem, 0, sizeof(x->staleTmem));
     x->staleCount = 0;
+    x->bgSkip = 0;
     x->stateDirty = 1;
     // A state was loaded: its RDRAM is a real machine's (with the picture on
     // screen since states carry it), shown until the game draws again, at
@@ -4255,6 +4269,162 @@ static int mask_composite(Xenos *x, const u32 *w, u32 op)
     return 1;
 }
 
+// ---------------------------------------------------------------- whole backgrounds
+// Profile gfxBgWhole (StarCraft 64): an S2DEX background announced by the
+// graphics HLE is drawn as one rectangle with one texture, decoded from the
+// picture in memory (the job's snapshot holds every line its strips load:
+// only the sampled window is decoded), instead of its ~40 strips; the strips'
+// loads and rectangles are then skipped (xenos_rdp, bgSkip). Returns 0 when
+// it is not done here (the strips draw it as before): another format, a
+// picture inside a frame the GPU drew (the strips copy it back), a hi-res pack.
+static int bg_whole(Xenos *x, const H64RenderBg *bg)
+{
+    H64RdpState *st = x->st;
+    const u8 *ram = st->loadRam ? st->loadRam : x->sys->rdram;
+    int ci = bg->fmt == 2 && bg->siz == 1, tlutType = (st->rasterFlags & RS_TLUT_TYPE) != 0;
+    u32 bpp = bg->siz == 1 ? 1 : 2, rowBytes = bg->strideW * bpp, i, y, xx, pal[256], k[6];
+    s32 s0, s1, t0, t1;
+    u64 key;
+    TexEntry e;
+    TexBinding tb;
+    H64RdpTile saved, *tl;
+    u32 w[4];
+    std::map<u64, TexEntry>::iterator it;
+    if (x->debug == 22) return 0;   // xenosdebug=22: strips as before (A/B)
+    if (!(ci && (st->rasterFlags & RS_TLUT)) && !(bg->fmt == 0 && bg->siz == 2)) return 0;
+    if (!bg->imageW || !bg->imageH || bg->imageW > 1024 || bg->imageH > 1024 || bg->strideW < bg->imageW) return 0;
+    if (bg->frameX < 0 || bg->frameY < 0 || bg->frameW <= 0 || bg->frameH <= 0 || bg->frameX + bg->frameW > 4095 ||
+        bg->frameY + bg->frameH > 4095 || bg->imageX < 0 || bg->imageY < 0 || bg->imageX > 32767 || bg->imageY > 32767 ||
+        bg->scaleW <= 0 || bg->scaleH <= 0 || bg->scaleW > 32767 || bg->scaleH > 32767)
+        return 0;
+    if (x->hdFile && x->hdOn) return 0;   // hi-res packs know the strips' textures
+    if (bg->addr + rowBytes * bg->imageH > H64_RDRAM_SIZE) return 0;
+    for (i = 0; i < FB_SLOTS; i++)
+    {
+        const FbSlot *fs = &x->fb[i];
+        if (fs->valid && fs->gpuDirty && bg->addr < fs->addr + fs->width * fs->height * fs->bytes &&
+            fs->addr < bg->addr + rowBytes * bg->imageH)
+            return 0;
+    }
+    // The texels sampled (10.2 pixels * 5.10 texels a pixel / 128 = 10.5), and
+    // one more for the bilinear filter, within the picture.
+    s0 = bg->imageX >> 5;
+    t0 = bg->imageY >> 5;
+    s1 = ((bg->imageX + (s32)(((s64)bg->frameW * bg->scaleW) / 128)) >> 5) + 1;
+    t1 = ((bg->imageY + (s32)(((s64)bg->frameH * bg->scaleH) / 128)) >> 5) + 1;
+    if (s1 > (s32)bg->imageW - 1) s1 = (s32)bg->imageW - 1;
+    if (t1 > (s32)bg->imageH - 1) t1 = (s32)bg->imageH - 1;
+    if (s0 > s1 || t0 > t1) return 0;
+    memset(&tb, 0, sizeof(tb));
+    tb.w = (u32)(s1 - s0 + 1);
+    tb.h = (u32)(t1 - t0 + 1);
+    tb.ox = s0;
+    tb.oy = t0;
+    tb.clampS = tb.clampT = 1;
+    // Key: the window's bytes, the palette, the layout.
+    k[0] = 0xB6000000u | bg->fmt | bg->siz << 8 | (u32)tlutType << 16;
+    k[1] = bg->addr; k[2] = bg->strideW; k[3] = tb.w; k[4] = tb.h; k[5] = (u32)s0 << 16 | (u32)t0;
+    key = fnv64(0xCBF29CE484222325ull, (const u8 *)k, sizeof(k));
+    for (y = 0; y < tb.h; y++)
+        key = mem_hash(key, ram + bg->addr + ((u32)t0 + y) * rowBytes + (u32)s0 * bpp, tb.w * bpp);
+    if (ci)
+    {
+        h64_rdp_tlut_argb(st, tlutType, pal);
+        key = mem_hash(key, (const u8 *)pal, sizeof(pal));
+    }
+    it = x->textures.find(key);
+    if (it != x->textures.end())
+    {
+        e = it->second;
+        if (e.chunk >= 0) x->chunkUse[e.chunk] = x->presentCount;
+    }
+    else
+    {
+        u64 d0 = h64_prof_now(x->sys);
+        u32 count = tb.w * tb.h;
+        if (x->textures.size() >= MAX_TEXTURES || x->textureBytes + count * 4 > MAX_TEXTURE_BYTES)
+        {
+            retire_all_textures(x);
+            x->stats.retires++;
+        }
+        if (x->decodeBuf.size() < count) x->decodeBuf.resize(count);
+        for (y = 0; y < tb.h; y++)
+        {
+            const u8 *src = ram + bg->addr + ((u32)t0 + y) * rowBytes + (u32)s0 * bpp;
+            u32 *d = &x->decodeBuf[y * tb.w];
+            if (ci)
+                for (xx = 0; xx < tb.w; xx++) d[xx] = pal[src[xx]];
+            else
+                for (xx = 0; xx < tb.w; xx++)
+                {
+                    u32 v = (u32)src[xx * 2] << 8 | src[xx * 2 + 1];
+                    u32 r = (v >> 11) & 31, g = (v >> 6) & 31, b = (v >> 1) & 31;
+                    d[xx] = ((v & 1) ? 0xFF000000u : 0) | ((r << 3) | (r >> 2)) << 16 | ((g << 3) | (g >> 2)) << 8 | ((b << 3) | (b >> 2));
+                }
+        }
+        e.tex = NULL;
+        e.w = tb.w;
+        e.h = tb.h;
+        e.chunk = -1;
+        if (!upload_decoded(x, key, tb.w, tb.h, &e)) return 0;
+        x->textures[key] = e;
+        if (e.chunk >= 0) x->chunkUse[e.chunk] = x->presentCount;
+        x->stats.tDecode += h64_prof_now(x->sys) - d0;
+        x->stats.textureUploads++;
+        x->stats.texelsDecoded += count;
+    }
+    // Tile 0 stands for the whole picture while the rectangle is drawn.
+    tl = &st->tiles[0];
+    saved = *tl;
+    memset(tl, 0, sizeof(*tl));
+    tl->fmt = (u8)bg->fmt;
+    tl->size = (u8)bg->siz;
+    tl->palette = (u8)bg->pal;
+    tl->stride = rowBytes;
+    tl->flags = TILE_CLAMP_S | TILE_CLAMP_T;
+    tl->shi = (bg->imageW - 1) << 2;
+    tl->thi = (bg->imageH - 1) << 2;
+    if (bg->copy)
+    {
+        // As the strips: copy mode, inclusive lower-right corner, dsdx 4.0.
+        w[0] = 0x24000000u | (u32)((bg->frameX + bg->frameW - 4) & 0xFFF) << 12 | (u32)((bg->frameY + bg->frameH - 4) & 0xFFF);
+        w[3] = 0x10000400u;
+    }
+    else
+    {
+        w[0] = 0x24000000u | (u32)((bg->frameX + bg->frameW) & 0xFFF) << 12 | (u32)((bg->frameY + bg->frameH) & 0xFFF);
+        w[3] = (u32)(bg->scaleW & 0xFFFF) << 16 | (u32)(bg->scaleH & 0xFFFF);
+    }
+    w[1] = (u32)(bg->frameX & 0xFFF) << 12 | (u32)(bg->frameY & 0xFFF);
+    w[2] = (u32)(bg->imageX & 0xFFFF) << 16 | (u32)(bg->imageY & 0xFFFF);
+    x->bgTex = e.tex;
+    x->bgBind = tb;
+    x->fbLoad.valid = 0;
+    x->tmemGen++;
+    tex_rect(x, w, 0);
+    x->bgTex = NULL;
+    *tl = saved;
+    x->tmemGen++;
+    x->stateDirty = 1;
+    x->stats.bgWhole++;
+    return 1;
+}
+
+static void xenos_background(void *user, const H64RenderBg *bg)
+{
+    Xenos *x = (Xenos *)user;
+    u64 t0 = h64_prof_now(x->sys);
+    flush_batch(x);
+    x->stateDirty = 1;
+    if (bg) x->bgSkip = bg_whole(x, bg);
+    else if (x->bgSkip)
+    {
+        x->bgSkip = 0;
+        x->tmemGen++;
+    }
+    x->stats.tRdp += h64_prof_now(x->sys) - t0;
+}
+
 static void xenos_rdp(void *user, const u64 *words, u32 count)
 {
     Xenos *x = (Xenos *)user;
@@ -4266,6 +4436,13 @@ static void xenos_rdp(void *user, const u64 *words, u32 count)
         w[i * 2 + 1] = (u32)words[i];
     }
     op = (w[0] >> 24) & 0x3F;
+    if (x->bgSkip && (op == 0x24 || op == 0x33 || op == 0x34))
+    {
+        // A background drawn whole (bg_whole): its strips' loads and rectangles.
+        x->tmemGen++;
+        x->stats.tRdp += h64_prof_now(x->sys) - tStart;
+        return;
+    }
     if (op != 0x26 && op != 0x27 && op != 0x28 && op != 0x29 && op != 0x00)
     {
         flush_batch(x);
@@ -4289,6 +4466,9 @@ static void xenos_rdp(void *user, const u64 *words, u32 count)
         // Profile: only loads as wide as the image read its picture (Vigilante
         // 8 keeps fonts and palettes in memory once drawn into).
         if (slot >= 0 && x->sys->options.gfxCopyBackSameWidth && x->st->texWidth != x->fb[slot].width) slot = -1;
+        // Profile: only loads whose texels are as big as the image's pixels
+        // read its picture (StarCraft 64 keeps 8-bit map data in its 16-bit frames).
+        if (slot >= 0 && x->sys->options.gfxCopyBackSameSize && (1u << x->st->texSize) >> 1 != x->fb[slot].bytes) slot = -1;
         x->tmemDataGen++;
         x->fbLoad.valid = 0;
         if (op != 0x30)
@@ -4956,6 +5136,9 @@ H64Renderer *h64_xenos_create(H64System *sys, IDirect3DDevice9 *dev)
     x->api.rdp = xenos_rdp;
     x->api.triangle = xenos_triangle;
     x->api.reset = xenos_reset;
+    x->api.background = xenos_background;
+    x->bgTex = NULL;
+    x->bgSkip = 0;
     x->sys = sys;
     x->dev = dev;
     sys->options.rdpStateOnly = 1;

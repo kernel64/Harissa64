@@ -377,11 +377,13 @@ int h64_gfxcheck_begin(H64System *sys, const char *dir, int maxPictures)
     s_chk.shellR.rdp = shell_rdp;
     s_chk.shellR.triangle = shell_triangle;
     s_chk.shellR.reset = 0;
+    s_chk.shellR.background = 0;
     sh->renderer = &s_chk.shellR;
     s_chk.mainR.user = sys;
     s_chk.mainR.rdp = main_rdp;
     s_chk.mainR.triangle = main_triangle;
     s_chk.mainR.reset = 0;
+    s_chk.mainR.background = 0;
     sys->renderer = &s_chk.mainR;
     sys->rspTaskHook = hook;
     return 0;

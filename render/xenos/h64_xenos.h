@@ -90,6 +90,7 @@ struct H64XenosStats
     u64 tArenaWait, maxArenaWait;         // waiting for the GPU before reusing an arena chunk: total, longest
     u32 arenaSkips;                       // arena chunks skipped because the GPU still used them
     u32 retires;          // texture cache emptied (full)
+    u32 bgWhole;          // S2DEX backgrounds drawn as one picture (profile gfxBgWhole)
 };
 // Presents with these VI registers (a copy taken at the VI, for the graphics worker).
 void h64_xenos_present_vi(H64Renderer *r, const u32 *viRegs);

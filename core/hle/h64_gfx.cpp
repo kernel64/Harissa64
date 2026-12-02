@@ -144,7 +144,8 @@ private:
 
 struct GfxOp
 {
-    u32 kind;    // 0: RDP command (words[index..index+count)), 1: triangle tris[index]
+    u32 kind;    // 0: RDP command (words[index..index+count)), 1: triangle tris[index], 2: background
+                 // (H64RenderBg in words[index..index+count), count 0: its end; profile gfxBgWhole)
     u32 index, count;
 };
 
@@ -533,6 +534,20 @@ static void note_rdp(H64Gfx *g, u32 w0, u32 w1)
             g->loadRanges.push_back(end);
         }
     }
+}
+
+// Profile gfxBgWhole: a background described whole before its strips, and
+// the end of its strips (bg NULL), for a renderer that draws it as one picture.
+static void out_bg(H64Gfx *g, const H64RenderBg *bg)
+{
+    u32 index = g->words.size(), n = bg ? (u32)(sizeof(*bg) / 8) : 0;
+    u64 *d = n ? g->words.add(n) : 0;
+    GfxOp *op = g->ops.add(1);
+    if ((n && !d) || !op) { g->abort = 1; return; }
+    if (n) memcpy(d, bg, sizeof(*bg));
+    op->kind = 2;
+    op->index = index;
+    op->count = n;
 }
 
 static void out_rdp1(H64Gfx *g, u32 w0, u32 w1)
@@ -2934,6 +2949,20 @@ static void bg_copy(H64Gfx *g, u32 addr)
     if (frameW <= 0 || frameH <= 0) return;
     imageX %= imageW;
     imageY %= imageH;
+    // Profile gfxBgWhole: a picture that does not wrap is also described whole.
+    int whole = g->sys->options.gfxBgWhole && imageX + frameW <= imageW && imageY + frameH <= imageH;
+    if (whole)
+    {
+        H64RenderBg b;
+        memset(&b, 0, sizeof(b));
+        b.addr = ptr; b.fmt = fmt; b.siz = siz; b.pal = pal & 15;
+        b.strideW = (u32)imageW; b.imageW = (u32)imageW; b.imageH = (u32)imageH;
+        b.imageX = imageX * 32; b.imageY = imageY * 32;
+        b.frameX = frameX * 4; b.frameY = frameY * 4; b.frameW = frameW * 4; b.frameH = frameH * 4;
+        b.scaleW = b.scaleH = 1024;
+        b.copy = 1;
+        out_bg(g, &b);
+    }
     for (y = 0; y < frameH; y += rows)
     {
         s32 sy = (imageY + y) % imageH, x, span;
@@ -2970,6 +2999,7 @@ static void bg_copy(H64Gfx *g, u32 addr)
             }
         }
     }
+    if (whole) out_bg(g, 0);
 }
 
 // G_BG_1CYC draws a picture from RDRAM scaled, in 1-cycle mode with the
@@ -3127,6 +3157,20 @@ static void bg_1cyc(H64Gfx *g, u32 addr)
     // pictures came out sheared. Only for the S2DEX 1.x profile games.
     strideW = imageW;
     if (g->sys->options.gfxS2dex1 && (u32)imageW * bpp >= 64) strideW = (s32)(((u32)imageW * bpp / 64) * 64 / bpp);
+    // Profile gfxBgWhole: a picture that does not wrap is also described whole.
+    int whole = g->sys->options.gfxBgWhole && !flipS && imageX + (s32)(((s64)frameW * scaleW) / 128) <= imageW * 32 &&
+                imageY + (s32)(((s64)frameH * scaleH) / 128) <= imageH * 32;
+    if (whole)
+    {
+        H64RenderBg b;
+        memset(&b, 0, sizeof(b));
+        b.addr = ptr; b.fmt = fmt; b.siz = siz; b.pal = pal & 15;
+        b.strideW = (u32)strideW; b.imageW = (u32)imageW; b.imageH = (u32)imageH;
+        b.imageX = imageX; b.imageY = imageY;
+        b.frameX = frameX; b.frameY = frameY; b.frameW = frameW; b.frameH = frameH;
+        b.scaleW = scaleW; b.scaleH = scaleH;
+        out_bg(g, &b);
+    }
     // A picture that wraps vertically (Yoshi's Story's scrolling backgrounds)
     // is drawn in parts, each from its own first line (only for the games
     // whose profile turns S2DEX 1.x on, so far).
@@ -3146,6 +3190,7 @@ static void bg_1cyc(H64Gfx *g, u32 addr)
         frameY += partH;
         frameH -= partH;
     }
+    if (whole) out_bg(g, 0);
 }
 
 // ---- S2DEX 1.05+ (Yoshi's Story), per game (options.gfxS2dex1): 2D objects
@@ -4398,6 +4443,12 @@ static void flush_lists(H64System *sys, const PodVec<u64> &words, const PodVec<G
     for (i = 0; i < ops.size(); i++)
     {
         const GfxOp *op = &ops[i];
+        if (op->kind == 2)
+        {
+            // Profile gfxBgWhole: only for a renderer that takes it.
+            if (r && r->background) r->background(r->user, op->count ? (const H64RenderBg *)&words[op->index] : 0);
+            continue;
+        }
         if (op->kind == 0)
         {
             if (r) r->rdp(r->user, &words[op->index], op->count);
