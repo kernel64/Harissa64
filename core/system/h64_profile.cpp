@@ -330,7 +330,8 @@ enum { H64_GX_SOFT_TINY = 1,    // options.gfxSoftTiny
        H64_GX_SOFT_SPRITES = 2048,    // options.gfxSoftSprites
        H64_GX_SCREEN_BLEND = 4096,    // options.gfxScreenBlend
        H64_GX_COPY_BACK_SAME_SIZE = 8192,    // options.gfxCopyBackSameSize
-       H64_GX_BG_WHOLE = 16384 };            // options.gfxBgWhole
+       H64_GX_BG_WHOLE = 16384,              // options.gfxBgWhole
+       H64_GX_FRAME_REUSE = 32768 };         // options.gfxFrameReuse
 struct GameExtra { const char *code; u32 extra; };
 static const GameExtra s_extras[] = {
     // Each character's shaded palette is drawn into a 16x1 image, then loaded
@@ -408,7 +409,15 @@ static const GameExtra s_extras[] = {
     // data in RDRAM, which then crashed (the user's save states, 2026-12-02).
     // Its Advisor and briefing screens are ~16 animated-palette backgrounds a
     // frame, ~600 strips: 30 VI/s on the console; each drawn whole instead.
-    { "NSQ", H64_GX_COPY_BACK_SAME_SIZE | H64_GX_BG_WHOLE },
+    // Its 640x480 menu frames (0x1767C0, 0x20CCC0) and its 320x240 mission
+    // frames (0x176540, 0x19BFC0) share memory, and in a mission the rest of
+    // the menu frames' memory holds game data. The renderer kept the menus'
+    // last frames (black, after the fade): the VI's origin for the first
+    // mission frame, 0x1767C0, is the first menu frame's address, so every
+    // other picture shown was that black frame, and a save state wrote both
+    // black frames (1.2 MB) into its RDRAM, over the mission's data: loading
+    // it crashed the game at once (black screen).
+    { "NSQ", H64_GX_COPY_BACK_SAME_SIZE | H64_GX_BG_WHOLE | H64_GX_FRAME_REUSE },
 };
 
 static void apply_idle_yield(H64System *sys);
@@ -450,6 +459,7 @@ void h64_apply_game_profile(H64System *sys)
     sys->options.gfxScreenBlend = (extra & H64_GX_SCREEN_BLEND) != 0;
     sys->options.gfxCopyBackSameSize = (extra & H64_GX_COPY_BACK_SAME_SIZE) != 0;
     sys->options.gfxBgWhole = (extra & H64_GX_BG_WHOLE) != 0;
+    sys->options.gfxFrameReuse = (extra & H64_GX_FRAME_REUSE) != 0;
     // Star Revenge 4.9 (an SM64 hack, game code NSM like SM64 itself): ~40000
     // vertices and 18000 triangles a frame, the CPU waited ~15 ms a frame for
     // the display list's parse (41 VI/s on the user's state). Its lists live

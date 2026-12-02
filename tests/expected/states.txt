@@ -61,7 +61,10 @@ re2_user1|render=B0DE2BBC cpu=CBFED216 ram=2A62075B
 rs_issue31|render=8D578725 cpu=9AA5EEC6 ram=FE1FCBD4
 rs_user|render=436F67A1 cpu=28018D86 ram=B12680D6
 sc_advisor|render=B0AEA593 cpu=6F70E2BC ram=E4EAC287
+sc_brief|render=0E36E549 cpu=C999D4FC ram=2DB7EDE0
+sc_brief_map|render=D6AEDEAE cpu=2B5223A4 ram=881AF668
 sc_mission|render=CF1FB545 cpu=A28C6423 ram=8C5050B0
+sc_mission2|render=D4E91ACE cpu=2C635C81 ram=AE8B856B
 smash_select|render=9660CC05 cpu=69AB4AFE ram=F2FC58F8
 sr49_user1|render=26F95A3D cpu=9C01790B ram=BF1E5DE0
 ssf2t_fight1|render=AE0721B3 cpu=5F064A2F ram=EC259FFB

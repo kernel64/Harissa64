@@ -81,3 +81,6 @@ i33_ge_s1|GoldenEye 007 (U).zip|i33_ge_s1.h64s|120|
 i33_ge_s2|GoldenEye 007 (U).zip|i33_ge_s2.h64s|120|
 sc_advisor|StarCraft 64 (U).zip|sc_user_s1.h64s|120|
 sc_mission|StarCraft 64 (U).zip|sc_mission.h64s|120|
+sc_brief|StarCraft 64 (U).zip|sc_user2_s1.h64s|120|
+sc_brief_map|StarCraft 64 (U).zip|sc_user2_s1.h64s|600|START@30-35
+sc_mission2|StarCraft 64 (U).zip|sc_mission2.h64s|120|

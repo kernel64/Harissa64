@@ -153,6 +153,10 @@ struct H64Options
     int gfxBgWhole;         // graphics HLE + a GPU renderer that takes it (game profile): each S2DEX background
                             // (G_BG_1CYC, G_BG_COPY) is also described whole to the renderer, which may draw it as one
                             // picture instead of its strips (StarCraft 64's menus: ~600 strips a frame, 30 VI/s)
+    int gfxFrameReuse;      // GPU renderer (game profile): the game's frames of one size lie in the memory of its frames
+                            // of another size and it keeps data there meanwhile (StarCraft 64: 640x480 menus, 320x240
+                            // missions): a colour image being drawn drops the frame slots it overlaps, and a save state
+                            // takes RDRAM as it is (no GPU frame written to it)
     int gfxViLineStart;     // GPU renderer (game profile): among the frame slots holding the VI origin, the one where it
                             // falls at the start of a line (NBA in the Zone 2000's two frames side by side in one image)
     int viIntrLine0;        // game profile: the VI interrupt fires when a field starts (half-line 0), whatever

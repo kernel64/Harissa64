@@ -2559,6 +2559,27 @@ static void select_framebuffer(Xenos *x)
     s->bytes = s->fmt == FB_RGBA8888 ? 4 : (s->fmt == FB_RGBA5551 || s->fmt == FB_IA88) ? 2 : 1;
     s->lastUse = ++x->useCounter;
     x->curSlot = best;
+    // Profile gfxFrameReuse (StarCraft 64): the frames of its other screen
+    // size lie in this image's memory. Their slots are dropped: nothing of
+    // them is there any more, and they were shown by the VI (the mission's
+    // first frame starts one line before the origin, which is the first menu
+    // frame's address: the menus' last frame, black, every other picture),
+    // found by texture loads and written into save states.
+    if (x->sys->options.gfxFrameReuse)
+    {
+        u32 lo = s->addr, hi = s->addr + s->width * s->height * s->bytes;
+        for (i = 0; i < FB_SLOTS; i++)
+        {
+            FbSlot *o = &x->fb[i];
+            if ((int)i == best || (!o->valid && !o->gpuDirty)) continue;
+            if (o->addr < hi && lo < o->addr + o->width * o->height * o->bytes)
+            {
+                o->valid = 0;
+                o->gpuDirty = 0;
+                o->showFront = 0;
+            }
+        }
+    }
 }
 
 // Writes a GPU frame back into RDRAM (scaled to the N64 size, in the colour
@@ -4167,6 +4188,15 @@ static void xenos_reset(void *user)
     // screen since states carry it), shown until the game draws again, at
     // once (a game paused on a still picture draws nothing).
     x->drewFrame = 1;
+    // Profile gfxFrameReuse (StarCraft 64): its states carry no picture (see
+    // h64_xenos_shown_frame_to_rdram) and its frames' memory is not one (8-bit
+    // data): black until the game draws, or for half a second (a state made
+    // on a screen the CPU draws, as at boot: h64_xenos_present_vi).
+    if (x->sys->options.gfxFrameReuse)
+    {
+        x->drewFrame = 0;
+        x->blankPresents = 600 - 30;
+    }
     x->loadHold = 1;
     x->loadOrigin = 0;
     x->maskValid = 0;
@@ -4887,6 +4917,16 @@ u32 h64_xenos_set_hd_pack(H64Renderer *r, const char *path, u32 budgetMB)
     return count;
 }
 
+// Profile gfxFrameReuse: whether the GPU drew a frame in the last few presents
+// (the game draws with the RDP now, not with the CPU).
+static int frame_drawn_lately(const Xenos *x)
+{
+    u32 i;
+    for (i = 0; i < FB_SLOTS; i++)
+        if (x->fb[i].valid && x->fb[i].tex && x->presentCount - x->fb[i].drawnAt <= 8) return 1;
+    return 0;
+}
+
 void h64_xenos_present_vi(H64Renderer *r, const u32 *vi)
 {
     Xenos *x = X(r);
@@ -5043,6 +5083,8 @@ void h64_xenos_present_vi(H64Renderer *r, const u32 *vi)
         x->shownV = x->vMax;
         x->shownTiled = 1;
     }
+    else if (x->sys->options.gfxFrameReuse && frame_drawn_lately(x))
+        ;   // the frames' memory is not their picture (8-bit data): black for the field or two before the GPU has this one
     else if (x->drewFrame || ++x->blankPresents > 600)
     {
         if (x->sys->options.gfxNoOldFrame && x->loadHold)
@@ -5414,6 +5456,12 @@ int h64_xenos_shown_frame_to_rdram(H64Renderer *r, u32 *addr, u32 *bytes, u8 *be
     int pick[2], np = 0, k, shown = x->shownSlot;
     u32 lo = 0xFFFFFFFFu, hi = 0, i;
     if (shown < 0) return 0;
+    // Profile gfxFrameReuse (StarCraft 64): the frames' memory holds the
+    // game's own data (its 8-bit pictures in the lower half of the mission
+    // frames, the mission's data where the menu frames were): the state takes
+    // RDRAM as it is. Two stale menu frames written there made states that
+    // crashed when loaded.
+    if (x->sys->options.gfxFrameReuse) return 0;
     pick[np++] = shown;
     {
         // The other buffer: the newest other image as wide (a paused game
