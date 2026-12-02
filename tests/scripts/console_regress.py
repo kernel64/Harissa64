@@ -81,12 +81,19 @@ class Console:
         return f
 
     def wait_ftp(self, limit=180):
+        # A return to the dashboard while the title quits by itself (exitafter=)
+        # once left the console on the system dashboard (dash.xex), which has
+        # no FTP: after 60 s without an answer, ask for the dashboard again.
         t0 = time.time()
+        nudged = False
         while time.time() - t0 < limit:
             try:
                 self.ftp().quit()
                 return True
             except Exception:
+                if not nudged and time.time() - t0 > 60:
+                    self.xb('xbreboot.exe')
+                    nudged = True
                 time.sleep(3)
         return False
 
