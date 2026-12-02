@@ -321,6 +321,15 @@ def main():
                     "STATE_LOAD_FAILED", "STATE_LOADED", "KEEP_HOLDING", "NOT_SAVED_SCRIPT", "SAVED_ALL", "SAVED_GAME",
                     "SETTINGS_WRITE_FAILED", "GAME_RESET"):
             check(code, "toast " + key, width(t[key], 21, False) + 72, 1280 - 128)
+        # Update window (xb_menu.cpp update_panel): 900 wide, text 48 in on each side.
+        inner = 900 - 96
+        for key in ("UPDATE_ASK", "UPDATE_DOWNLOADING", "UPDATE_VERIFYING", "UPDATE_UNPACKING", "UPDATE_INSTALLING", "UPDATE_DONE", "UPDATE_FAILED"):
+            check(code, "update title " + key, width(t[key].replace("%s", "22.22.22"), 28, True), inner)
+        for key in ("UPDATE_ASK2", "UPDATE_MB"):
+            check(code, "update line " + key, width(t[key].replace("%d", "888"), 21, False), inner)
+        check(code, "UPDATE_KEEP", width(t["UPDATE_KEEP"], 17, False), inner)
+        for key in ("FOOT_UPDATE_ASK", "FOOT_UPDATE_CANCEL"):
+            check(code, key, footer_width(t[key]), inner)
         check(code, "LANG_TITLE", width(t["LANG_TITLE"], 34, True), 1000)
         check(code, "LANG_NAME", width(t["LANG_NAME"], 22, True), 230)
         for key in ("CRASHED", "CANNOT_READ", "RENDERER_FAILED", "NO_ROM"):

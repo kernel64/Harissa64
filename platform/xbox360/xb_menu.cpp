@@ -1009,6 +1009,125 @@ static int confirm_quit(IDirect3DDevice9 *dev)
     }
 }
 
+// ---- Update ----
+// A newer release the check found (xb_update): the player chooses whether to
+// install it now (updatecheck=3, checks: yes without asking). The install
+// changes game:\default.xex and the cheat database only; on success
+// Harissa64 starts again in the new version, else nothing was changed and
+// the list goes on.
+static void update_line(int font, float size, float bx, float bw, float cy, D3DCOLOR col, const char *text)
+{
+    if (LangRtl()) UiText(font, size, bx + bw, cy, col, text, UI_RIGHT);
+    else UiText(font, size, bx, cy, col, text, UI_LEFT);
+}
+
+static void update_panel(IDirect3DDevice9 *dev, const char *title, const char *line, const char *line2, float f, const char *foot)
+{
+    const float w = 900, h = 270, x = (UI_WIDTH - w) / 2, y = (UI_HEIGHT - h) / 2, bx = x + 48, bw = w - 96;
+    dev->Clear(0, NULL, D3DCLEAR_TARGET, UI_COL_BG_BOTTOM, 1.0f, 0);
+    UiBegin(dev);
+    UiBackdrop();
+    UiPanel(x, y, w, h, 22);
+    update_line(UI_BOLD, 28, bx, bw, y + 62, UI_COL_TEXT, title);
+    if (f >= 0.0f)
+    {
+        float fw = bw * (f > 1.0f ? 1.0f : f);
+        UiRoundRect(bx, y + 98, bw, 12, 6, D3DCOLOR_ARGB(40, 255, 255, 255), D3DCOLOR_ARGB(40, 255, 255, 255));
+        if (f > 0.0f)
+        {
+            if (fw < 12) fw = 12;
+            UiRoundRect(LangRtl() ? bx + bw - fw : bx, y + 98, fw, 12, 6, UI_COL_ACCENT_HI, UI_COL_ACCENT);
+        }
+    }
+    if (line) update_line(UI_REGULAR, 21, bx, bw, y + 140, UI_COL_TEXT2, line);
+    update_line(UI_REGULAR, 17, bx, bw, y + 176, UI_COL_TEXT3, line2 ? line2 : Tr(T_UPDATE_KEEP));
+    if (foot) UiFooter(LangRtl() ? bx + bw - UiFooterWidth(foot) : bx, y + h - 44, foot);
+    UiEnd();
+    dev->Present(NULL, NULL, NULL, NULL);
+}
+
+static void update_offer(IDirect3DDevice9 *dev, const Config *c, const char *version)
+{
+    char ask[160], title[160], line[160];
+    UpdateProgress p;
+    UiInput in;
+    DWORD doneAt = 0;
+    _snprintf(ask, sizeof(ask) - 1, Tr(T_UPDATE_ASK), version, c->updateCheck >= 2 ? "0.0.0" : H64_VERSION_STRING);
+    ask[sizeof(ask) - 1] = 0;
+    UiInputInit(&in);
+    if (c->updateCheck != 3)
+    {
+        for (;;)
+        {
+            WORD down = UiInputPoll(&in);
+            if (down & XINPUT_GAMEPAD_A) break;
+            if (down & (XINPUT_GAMEPAD_B | XINPUT_GAMEPAD_BACK))
+            {
+                H64_INFO("[update] %s declined", version);
+                return;
+            }
+            update_panel(dev, ask, Tr(T_UPDATE_ASK2), NULL, -1.0f, Tr(T_FOOT_UPDATE_ASK));
+            Sleep(16);
+        }
+    }
+    H64_INFO("[update] installing %s", version);
+    ArtPause(1);   // the box art and HD texture downloads wait
+    HdPause(1);
+    UpdateInstallStart();
+    UiInputInit(&in);
+    for (;;)
+    {
+        WORD down = UiInputPoll(&in);
+        float f = -1.0f;
+        const char *foot = NULL;
+        UpdateInstallState(&p);
+        line[0] = 0;
+        if (p.total) f = (float)((double)p.done / (double)p.total);
+        switch (p.stage)
+        {
+        case UPDATE_DOWNLOAD:
+            _snprintf(title, sizeof(title) - 1, Tr(T_UPDATE_DOWNLOADING), version);
+            _snprintf(line, sizeof(line) - 1, Tr(T_UPDATE_MB), (int)(p.done >> 20), (int)(p.total >> 20));
+            if (down & XINPUT_GAMEPAD_B) UpdateInstallCancel();
+            foot = Tr(T_FOOT_UPDATE_CANCEL);
+            break;
+        case UPDATE_VERIFY: strcpy(title, Tr(T_UPDATE_VERIFYING)); break;
+        case UPDATE_EXTRACT: strcpy(title, Tr(T_UPDATE_UNPACKING)); f = -1.0f; break;
+        case UPDATE_INSTALL: strcpy(title, Tr(T_UPDATE_INSTALLING)); f = -1.0f; break;
+        case UPDATE_DONE:
+            _snprintf(title, sizeof(title) - 1, Tr(T_UPDATE_DONE), version);
+            f = 1.0f;
+            if (!doneAt) doneAt = GetTickCount();
+            else if (GetTickCount() - doneAt > 2000)
+            {
+                UpdateRestart();   // returns only if the launch failed
+                doneAt = GetTickCount();
+            }
+            break;
+        case UPDATE_CANCELLED:
+            ArtPause(0);
+            HdPause(0);
+            return;
+        default:   // failed
+            strcpy(title, Tr(T_UPDATE_FAILED));
+            strncpy(line, p.error, sizeof(line) - 1);
+            f = -1.0f;
+            foot = Tr(T_FOOT_HD_BACK);
+            if (down & (XINPUT_GAMEPAD_A | XINPUT_GAMEPAD_B))
+            {
+                ArtPause(0);
+                HdPause(0);
+                return;
+            }
+            break;
+        }
+        title[sizeof(title) - 1] = 0;
+        line[sizeof(line) - 1] = 0;
+        update_panel(dev, title, line[0] ? line : NULL, NULL, f, foot);
+        Sleep(16);
+    }
+}
+
 // ---- About ----
 // The credits panel: from the ROM browser (X) and the in-game menu.
 void AboutDraw(void)
@@ -2431,6 +2550,7 @@ int RomBrowser(IDirect3DDevice9 *dev, Config *c, const char *settingsPath, char 
     RomInfo details;
     const int rows = 13;
     char newVersion[32], msg[256], drive[16];
+    int installable = 0;
     DWORD msgAt = 0, demoAt = GetTickCount();
     float selAt = 0;
     msg[0] = 0;
@@ -2485,20 +2605,30 @@ int RomBrowser(IDirect3DDevice9 *dev, Config *c, const char *settingsPath, char 
     if (c->artAll && !roms.empty() && art_net_possible(c)) ArtBulkStart(&paths[0], (int)paths.size());   // artall=1 (checks)
     // A newer release on GitHub: a message for a few seconds (the check runs
     // in the background and may answer later, or never without a network).
-    // updatecheck=2 (testing): as if this were version 0.0.0, so any release is newer.
-    if (c->updateCheck && !c->xenia && h64_fenv_reliable()) UpdateCheckStart(c->updateCheck == 2 ? "0.0.0" : H64_VERSION_STRING);
+    // updatecheck=2 (testing): as if this were version 0.0.0, so any release is
+    // newer; 3: the same, installed without asking.
+    if (c->updateCheck && !c->xenia && h64_fenv_reliable()) UpdateCheckStart(c->updateCheck >= 2 ? "0.0.0" : H64_VERSION_STRING);
     if (c->filesOpen && file_browser(dev, c, settingsPath, path, pathSize) == 1) return 1;   // filesopen=1 (checks)
     for (;;)
     {
         WORD down = UiInputPoll(&in);
         ArtStatus st;
         int n = (int)roms.size();
-        if (UpdateCheckTake(newVersion, sizeof(newVersion)))
+        if (UpdateCheckTake(newVersion, sizeof(newVersion), &installable))
         {
-            _snprintf(msg, sizeof(msg) - 1, Tr(T_UPDATE_AVAILABLE), newVersion);
-            msg[sizeof(msg) - 1] = 0;
-            msgAt = GetTickCount();
-            H64_INFO("[update] %s", msg);
+            // Installable (its zip and SHA-256 known): offered; else the news only.
+            if (installable)
+            {
+                update_offer(dev, c, newVersion);
+                UiInputInit(&in);
+            }
+            else
+            {
+                _snprintf(msg, sizeof(msg) - 1, Tr(T_UPDATE_AVAILABLE), newVersion);
+                msg[sizeof(msg) - 1] = 0;
+                msgAt = GetTickCount();
+                H64_INFO("[update] %s", msg);
+            }
         }
         if (ArtTakeNote(msg, sizeof(msg))) msgAt = GetTickCount();
         if ((down & XINPUT_GAMEPAD_BACK) && confirm_quit(dev))
