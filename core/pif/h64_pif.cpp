@@ -119,6 +119,11 @@ static void joybus_command(H64System *sys, int channel, const u8 *tx, int txLen,
         const H64Pad *p = &sys->pad[channel];
         int pak = channel == 0 && sys->save->pak;
         int rumble = !pak && (sys->rumblePaks & (1u << channel)) != 0;
+        // --verbose: every command but the button reads, and the pak's addresses.
+        if (tx[0] != 0x01) H64_DEBUG("[pif] f%u port %d cmd %02X", sys->vi.frames, channel + 1, tx[0]);
+        if ((tx[0] == 0x02 || tx[0] == 0x03) && txLen >= 3)
+            H64_DEBUG("[pif] f%u port %d pak %s %04X", sys->vi.frames, channel + 1, tx[0] == 0x02 ? "read" : "write",
+                      ((u32)tx[1] << 8 | tx[2]) & 0xFFE0);
         switch (tx[0])
         {
         case 0x00:   // info

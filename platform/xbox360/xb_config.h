@@ -20,7 +20,10 @@ struct Config
                         // (settings.ini, chosen in the file browser; default game:\roms\)
     int hle;            // hle=0: RSP tasks on the LLE RSP
     int softRenderer;   // renderer=soft: the software RDP draws into RDRAM, Xenos only shows RDRAM (diagnosis)
+    int shaderCache;    // shadercache=0: no compiled shaders kept in <drive>:\cache\shaders.bin (default 1)
     int xenosDebug;     // xenosdebug=1..4: renderer debug output (h64_xenos_set_debug)
+    char renderTest[256];   // rendertest=FOLDER: draw every FOLDER\<case>\scene.rdp with Xenos, then the dashboard
+    int renderTestScale;    // rendertestscale=N: internal resolution for them (default 0: from the widest image, 1:1 at least)
     u32 pauseAt;        // pauseat=N: hold the frame shown at VI N for 20 s (window captures in Xenia)
     H64InputScript input;   // input=SCRIPT: scripted controller 1 (h64test --input syntax) instead of the pad
     u32 shots[64];      // shots=f1,f2,...: save the frame shown at these VIs (debug, scripted runs)
@@ -36,6 +39,10 @@ struct Config
     int statusFast;     // statusfast=0: MTC0 Status always in the interpreter (A/B check)
     int fullExits;      // fullexits=1: the dynarec's older inline linked exits (A/B check)
     int superblocks;    // superblocks=0: blocks end at every branch (A/B check)
+    int rspLazyPi;      // rsplazypi=0: SSF2T 64's PI reads let the RSP catch up as in other games (A/B check)
+    int dpcMerge;       // dpcmerge=0: libdragon homebrews' DPC batches go to the graphics worker one by one (A/B check)
+    int rspLoopSkip;    // rsploopskip=0: the LLE RSP runs its wait loops instruction by instruction (A/B check)
+    int rspJit;         // rspjit=0: the LLE RSP is interpreted instead of recompiled
     int fastFpu;        // fastfpu=0: exact COP1 (FCR31 cause/flag bits kept); 1 by default
     int smooth;         // smooth=0: no edge smoothing when frames are shown
     int resScale;       // resolution=1|2|3: internal resolution, native 320x240 x1, x2, x3 (default)
@@ -58,7 +65,7 @@ struct Config
     int showFps;        // showfps=1: frames shown per second in a corner; 2: also CPU and RAM; 3: and the resolution
     int logCpu;         // logcpu=N: hardware thread of the log writer (5)
     int gameFlags;      // gameflags=HEX: the game's profile flags instead of the table's (checks; -1: the table)
-    int updateCheck;    // updatecheck=0: do not ask GitHub for a newer release (xb_update.cpp); 2: as if running 0.0.0 (testing)
+    int updateCheck;    // updatecheck=0: do not ask GitHub for a newer release (xb_update.cpp); 1 (default): a newer one is offered for install; 2: as if running 0.0.0 (testing); 3: the same, installed without asking
     int artDownload;    // artdownload=0: the ROM browser uses only the box art and game information already in
                         // <drive>:\art\games\ (xb_art.cpp); 1 (default): it downloads what is missing; 2: also in Xenia
     int browserDemo;    // browserdemo=N: the ROM browser moves its selection down every N ms (captures in Xenia)

@@ -28,6 +28,7 @@
 #include "../../core/system/h64_profile.h"
 #include "../../core/dynarec/h64_lockstep.h"
 #include "../../core/dynarec/h64_jit_internal.h"
+#include "../../core/rsp/h64_rsp_jit.h"
 #include "../../core/vi/h64_vi.h"
 #include "../../core/rdp/h64_rdp.h"
 #include "../../core/rdp/h64_rdp_state.h"
@@ -36,6 +37,8 @@
 #include "../../core/common/h64_fenv.h"
 #include "../../render/api.h"
 #include "png_write.h"
+#include "h64_rtdump.h"
+#include "h64_gfxcheck.h"
 #include "../../core/cheat/h64_cheat.h"
 #include "../../core/ra/h64_ra.h"
 extern "C" {
@@ -58,6 +61,9 @@ static void RC_CCONV ra_event(const rc_runtime_event_t *e)
         printf("[ra] achievement %u active from frame %u\n", (unsigned)e->id, s_raSys->vi.frames);
 }
 static void ra_frame(H64System *sys) { rc_runtime_do_frame(&s_raRuntime, ra_event, ra_read, sys, NULL); }
+// --rdp-dump: the scene recorder sees every VI, after the achievements if any.
+static int s_raOn;
+static void vi_hooks(H64System *sys) { if (s_raOn) ra_frame(sys); h64_rtdump_vi(sys); }
 #include "../../tests/unit/unit_tests.h"
 
 #ifdef _WIN32
@@ -146,6 +152,19 @@ static int enable_jit(H64System *sys)
     if (!mem || h64_jit_init(sys, mem, size, flush_icache))
     {
         fprintf(stderr, "the recompiler needs a PowerPC host (ppc64 big-endian Linux or the Xbox 360)\n");
+        return -1;
+    }
+    return 0;
+}
+
+// The RSP recompiler (--rsp-jit): 2 MB of code memory, as on the Xbox.
+static int enable_rsp_jit(H64System *sys)
+{
+    const u32 size = 2u << 20;
+    void *mem = exec_alloc(size);
+    if (!mem || h64_rsp_jit_init(sys, mem, size, flush_icache))
+    {
+        fprintf(stderr, "the RSP recompiler needs a PowerPC host (ppc64 big-endian Linux or the Xbox 360)\n");
         return -1;
     }
     return 0;
@@ -470,17 +489,35 @@ static void null_rdp(void *user, const u64 *w, u32 n)
     u32 k;
     for (k = 0; k < n; k++) { hash_word((u32)(w[k] >> 32)); hash_word((u32)w[k]); }
     s_nullCmds++;
+    h64_rtdump_rdp((H64System *)user, w, n);
     h64_rdp_command((H64System *)user, w, n);
 }
 static void null_triangle(void *user, const H64RenderVertex *a, const H64RenderVertex *b, const H64RenderVertex *c,
                           u32 flags, u32 tile, u32 levels)
 {
-    (void)user;
+    h64_rtdump_triangle((H64System *)user, a, b, c, flags, tile, levels);
     hash_vertex(a); hash_vertex(b); hash_vertex(c);
     hash_word(flags); hash_word(tile); hash_word(levels);
     s_nullTris++;
 }
 static H64Renderer s_nullRenderer;
+// --rdp-dump-soft: records while the software RDP draws (diagnosis: RDRAM
+// changes then include what the RDP drew, so a replay is not independent).
+static void rec_rdp(void *user, const u64 *w, u32 n)
+{
+    h64_rtdump_rdp((H64System *)user, w, n);
+    h64_rdp_command((H64System *)user, w, n);
+}
+static void rec_triangle(void *user, const H64RenderVertex *a, const H64RenderVertex *b, const H64RenderVertex *c,
+                         u32 flags, u32 tile, u32 levels)
+{
+    u64 w[22];
+    u32 n = h64_rdp_build_triangle(a, b, c, flags, tile, levels, w);
+    h64_rtdump_triangle((H64System *)user, a, b, c, flags, tile, levels);
+    h64_rdp_command((H64System *)user, w, n);
+}
+static int s_recSoft;
+static const char *s_gfxCheckDir;   // --hle-gfx-check DIR
 
 // --pad-plug P:FIRST-LAST: port P (2-4) plugged in only during VI frames
 // FIRST..LAST (a controller connected or removed while the game runs).
@@ -561,7 +598,7 @@ static int run_rom(const char *path, int argc, char **argv, int first)
     u8 *file;
     u32 size;
     u32 watchPc = 0, jumpLimit = 0;
-    int logPc = 0, gfxCostLog = 0, gfxTiming = 0, keepOffscreen = 0, noProfile = 0, padCount = 1, strictCpu = 0; u32 gameFlags = 0;
+    int logPc = 0, gfxCostLog = 0, gfxTiming = 0, keepOffscreen = 0, noProfile = 0, padCount = 1, strictCpu = 0, noOmInit = 0; u32 gameFlags = 0;
     int profileInfo = 0, renderHash = 0, inputAfterLoad = 0; u32 moreFrames = 0;
     u32 rdpLogFrame = 0, peekVa = 0;
     const char *cheatFile = NULL, *cheatOn[16];
@@ -574,7 +611,8 @@ static int run_rom(const char *path, int argc, char **argv, int first)
     int useJit = 0, lockstep = 0, noRdp = 0, hleAudio = 0, hleGfx = 0, nullRenderer = 0;
     u32 asyncCycles = 0;
     u32 traceFrames = 0, traceStep = 0;
-    int jitOps = 0, noJitFpu = 0, cpi = 1, cpiGiven = 0, noLink = 0, noRegCache = 0, noFpCache = 0, fastFpu = 0, fullExits = 0, noSuper = 0, noStatusFast = 0;
+    int noDpcMerge = 0, noLazyPi = 0;
+    int jitOps = 0, noJitFpu = 0, cpi = 1, cpiGiven = 0, noLink = 0, noRegCache = 0, noFpCache = 0, fastFpu = 0, fullExits = 0, noSuper = 0, noRspLoopSkip = 0, rspJit = 0, rspJitCheck = 0, noStatusFast = 0;
     H64System *ref = 0;
     int i, frames = 600, dillon = 0, info = 0, state = 0, result = 0;
     double seconds = 0;
@@ -594,6 +632,7 @@ static int run_rom(const char *path, int argc, char **argv, int first)
         else if (!strcmp(argv[i], "--gfx-cost-log")) gfxCostLog = 1;
         else if (!strcmp(argv[i], "--keep-offscreen")) keepOffscreen = 1;
         else if (!strcmp(argv[i], "--no-profile")) noProfile = 1;
+        else if (!strcmp(argv[i], "--no-om-init")) noOmInit = 1;
         else if (!strcmp(argv[i], "--profile-info")) profileInfo = 1;
         else if (!strcmp(argv[i], "--more-frames") && i + 1 < argc) moreFrames = (u32)atoi(argv[++i]);
         else if (!strcmp(argv[i], "--input-after-load")) inputAfterLoad = 1;
@@ -688,6 +727,16 @@ static int run_rom(const char *path, int argc, char **argv, int first)
         else if (!strcmp(argv[i], "--hle-gfx")) hleGfx = 1;
         else if (!strcmp(argv[i], "--null-renderer")) nullRenderer = 1;
         else if (!strcmp(argv[i], "--render-hash")) nullRenderer = renderHash = 1;
+        else if (!strcmp(argv[i], "--rdp-dump") && i + 1 < argc)
+        {
+            // FIRST:COUNT:FILE: a render test scene of COUNT VI frames from FIRST (h64_rtdump.h)
+            unsigned dfirst = 0, dcount = 0; int pos = 0;
+            if (sscanf(argv[++i], "%u:%u:%n", &dfirst, &dcount, &pos) < 2 || !pos || h64_rtdump_open(argv[i] + pos, dfirst, dcount))
+            { fprintf(stderr, "bad --rdp-dump FIRST:COUNT:FILE\n"); return 2; }
+            nullRenderer = 1;
+        }
+        else if (!strcmp(argv[i], "--rdp-dump-soft")) s_recSoft = 1;
+        else if (!strcmp(argv[i], "--hle-gfx-check") && i + 1 < argc) s_gfxCheckDir = argv[++i];
         else if (!strcmp(argv[i], "--no-fpu-flags")) h64_fenv_disable_host_flags();
         else if (!strcmp(argv[i], "--jit-ops")) jitOps = 1;
         else if (!strcmp(argv[i], "--no-jit-fpu")) noJitFpu = 1;
@@ -698,6 +747,12 @@ static int run_rom(const char *path, int argc, char **argv, int first)
         else if (!strcmp(argv[i], "--full-exits")) fullExits = 1;
         else if (!strcmp(argv[i], "--no-status-fast")) noStatusFast = 1;
         else if (!strcmp(argv[i], "--no-superblocks")) noSuper = 1;
+        else if (!strcmp(argv[i], "--no-rsp-loop-skip")) noRspLoopSkip = 1;
+        else if (!strcmp(argv[i], "--rsp-jit")) rspJit = 1;
+        else if (!strcmp(argv[i], "--no-dpc-merge")) noDpcMerge = 1;
+        else if (!strcmp(argv[i], "--no-rsp-lazy-pi")) noLazyPi = 1;
+        else if (!strcmp(argv[i], "--dpc-merge")) noDpcMerge = -1;
+        else if (!strcmp(argv[i], "--rsp-jit-check")) { rspJit = 1; rspJitCheck = 1; }
         else if (!strcmp(argv[i], "--cpi") && i + 1 < argc) { cpi = atoi(argv[++i]); cpiGiven = 1; }
         else if (!strcmp(argv[i], "--trace-frames") && i + 1 < argc) traceFrames = (u32)atoi(argv[++i]);
         else if (!strcmp(argv[i], "--trace-step") && i + 1 < argc) traceStep = (u32)atoi(argv[++i]);
@@ -767,6 +822,8 @@ static int run_rom(const char *path, int argc, char **argv, int first)
         h64_save_load(sys->save, saveDirSep);
     }
     if (useJit && enable_jit(sys)) return 2;
+    if (rspJit && enable_rsp_jit(sys)) return 2;
+    if (rspJitCheck) h64_rsp_jit_set_check(sys, 1);
     if (jitOps && sys->jit) sys->jit->opHist = (u32 *)calloc(232 + 8192, sizeof(u32));
     if (noJitFpu && sys->jit) sys->jit->noFpu = 1;
     if (noLink && sys->jit) sys->jit->noLink = 1;
@@ -801,7 +858,8 @@ static int run_rom(const char *path, int argc, char **argv, int first)
             printf("[ra] achievement %d \"%s\": %s\n", k + 1, raTrigger[k],
                    rc_runtime_activate_achievement(&s_raRuntime, (uint32_t)(k + 1), raTrigger[k], NULL, 0) == 0 ? "ok" : "NOT understood");
         s_raSys = sys;
-        sys->viHook = ra_frame;
+        s_raOn = 1;
+        sys->viHook = vi_hooks;
     }
     if (cheatFile)
     {
@@ -837,6 +895,7 @@ static int run_rom(const char *path, int argc, char **argv, int first)
     sys->options.strictCpu = strictCpu;   // --strict: no ROM hack tolerance (test ROMs)
     if (!noProfile) h64_apply_game_profile(sys);   // --no-profile: none of the per-game settings
     else if (noProfile == 2) h64_apply_profile_flags(sys, gameFlags);   // --gameflags HEX: these instead (as the ini's gameflags=)
+    sys->options.gfxNoOmInitF3dex2 = noOmInit;   // --no-om-init: F3DEX2 tasks keep the previous modes (A/B)
     if (hiresKeysPath) h64_rdp_hires_enable(sys, 1);
     if (profileInfo)
     {
@@ -857,6 +916,21 @@ static int run_rom(const char *path, int argc, char **argv, int first)
     sys->padMask = padCount >= 1 && padCount <= 4 ? (1u << padCount) - 1u : 1u;   // --pads N: ports 1..N plugged in
     sys->options.gfxTiming = gfxTiming;
     sys->options.hleGfx = hleGfx;
+    sys->options.rspNoLoopSkip = noRspLoopSkip;
+    if (noDpcMerge) sys->options.dpcMerge = noDpcMerge < 0;   // --no-dpc-merge / --dpc-merge (A/B)
+    if (noLazyPi) sys->options.rspLazyPiRead = 0;               // --no-rsp-lazy-pi (A/B)
+    if (ref)
+    {
+        // --lockstep: the reference runs with the same settings, the game
+        // profile included (HLE microcodes, CPU tolerances). Without it,
+        // Yoshi's Story's S2DEX tasks went to the LLE RSP in the reference
+        // only and ended at another time: a false divergence.
+        ref->options = sys->options;
+        ref->cpu.fpuNoTraps = sys->cpu.fpuNoTraps;
+        ref->cpu.laxAlign = sys->cpu.laxAlign;
+        ref->cpu.laxAlign64 = sys->cpu.laxAlign64;
+        ref->cpu.noOvTrap = sys->cpu.noOvTrap;
+    }
     if (asyncCycles)
     {
         sys->asyncStart = async_start;
@@ -867,7 +941,14 @@ static int run_rom(const char *path, int argc, char **argv, int first)
         sys->asyncAudioWait = async_wait;
         sys->asyncAudioCycles = 100000;
     }
-    if (nullRenderer)
+    if (nullRenderer && s_recSoft)
+    {
+        s_nullRenderer.user = sys;
+        s_nullRenderer.rdp = rec_rdp;
+        s_nullRenderer.triangle = rec_triangle;
+        sys->renderer = &s_nullRenderer;
+    }
+    else if (nullRenderer)
     {
         s_nullRenderer.user = sys;
         s_nullRenderer.rdp = null_rdp;
@@ -876,6 +957,13 @@ static int run_rom(const char *path, int argc, char **argv, int first)
         sys->options.rdpStateOnly = 1;
     }
     sys->padHook = apply_input;
+    if (h64_rtdump_active() && !sys->viHook) sys->viHook = vi_hooks;
+    if (s_gfxCheckDir)
+    {
+        // Graphics tasks on the LLE RSP, each also run by the HLE on a copy (h64_gfxcheck.h).
+        if (nullRenderer || sys->options.hleGfx) { fprintf(stderr, "--hle-gfx-check runs the graphics on the LLE RSP: no --hle/--hle-gfx/--null-renderer\n"); return 2; }
+        if (h64_gfxcheck_begin(sys, strcmp(s_gfxCheckDir, "-") ? s_gfxCheckDir : 0, 20)) return 2;
+    }
 
     limit = seconds > 0 ? (u64)(seconds * 93750000.0) : (u64)frames * sys->vi.frameCycles;
     if (loadState)
@@ -1017,6 +1105,44 @@ static int run_rom(const char *path, int argc, char **argv, int first)
     printf("[run] %u frames, %.2f emulated s, %llu instructions, %u RSP tasks (%u HLE), %llu RSP instructions, %llu RDP commands\n",
            sys->vi.frames, (double)sys->cpu.cycles / 93750000.0, (unsigned long long)sys->cpu.instructions,
            sys->rsp.tasks, sys->rsp.hleTasks, (unsigned long long)sys->rsp.instructions, (unsigned long long)sys->dpCommands);
+    if (sys->rsp.loopSkipped) printf("[run] RSP wait loops: %llu instructions skipped\n", (unsigned long long)sys->rsp.loopSkipped);
+    if (sys->rsp.syncs) printf("[run] RSP catch-ups: %llu\n", (unsigned long long)sys->rsp.syncs);
+    if (h64_rsp_jit_stats(sys))
+    {
+        const H64RspJitStats *rs = h64_rsp_jit_stats(sys);
+        printf("[run] RSP recompiler: %llu entries, %llu blocks compiled, %llu links, %llu groups interpreted, %llu pools, %llu flushes, %llu loop instructions skipped\n",
+               (unsigned long long)rs->entries, (unsigned long long)rs->compiles, (unsigned long long)rs->links,
+               (unsigned long long)rs->interpGroups, (unsigned long long)rs->pools, (unsigned long long)rs->flushes,
+               (unsigned long long)rs->loopSkipped);
+        printf("[run] RSP recompiler: helpers vector %llu cop0 %llu unaligned %llu other %llu; interpreted: budget %llu inside %llu none %llu other %llu; exits jr %llu static %llu budget %llu\n",
+               (unsigned long long)rs->helpers[0], (unsigned long long)rs->helpers[1], (unsigned long long)rs->helpers[2],
+               (unsigned long long)rs->helpers[3], (unsigned long long)rs->interpWhy[0], (unsigned long long)rs->interpWhy[1],
+               (unsigned long long)rs->interpWhy[2], (unsigned long long)rs->interpWhy[3], (unsigned long long)rs->exitsJr,
+               (unsigned long long)rs->exitsStatic, (unsigned long long)rs->exitsBudget);
+        {
+            // The vector operations still interpreted, most frequent first.
+            static const char *kind[3] = { "cop2", "lwc2", "swc2" };
+            u32 t, n, k, best[12][2], nb = 0;
+            for (t = 0; t < 3; t++)
+                for (n = 0; n < 64; n++)
+                {
+                    u64 v = rs->vecOps[t][n];
+                    if (!v || (nb == 12 && rs->vecOps[best[11][0]][best[11][1]] >= v)) continue;
+                    k = nb < 12 ? nb++ : 11;
+                    while (k > 0 && rs->vecOps[best[k - 1][0]][best[k - 1][1]] < v) { best[k][0] = best[k - 1][0]; best[k][1] = best[k - 1][1]; k--; }
+                    best[k][0] = t; best[k][1] = n;
+                }
+            printf("[run] RSP COP0 helper calls (register: MFC0/MTC0):");
+            for (n = 0; n < 16; n++)
+                if (rs->cop0Ops[0][n] || rs->cop0Ops[1][n])
+                    printf(" %u: %llu/%llu", n, (unsigned long long)rs->cop0Ops[0][n], (unsigned long long)rs->cop0Ops[1][n]);
+            printf("\n");
+            printf("[run] RSP vector ops interpreted:");
+            for (n = 0; n < nb; n++) printf(" %s %02X %llu", kind[best[n][0]], best[n][1], (unsigned long long)rs->vecOps[best[n][0]][best[n][1]]);
+            printf("\n");
+        }
+    }
+    if (sys->dpcRuns) printf("[run] DPC runs %llu (%llu at once)\n", (unsigned long long)sys->dpcRuns, (unsigned long long)sys->dpcSyncRuns);
     {
         u32 ch, rh;
         h64_system_state_hash(sys, &ch, &rh);
@@ -1109,6 +1235,8 @@ static int run_rom(const char *path, int argc, char **argv, int first)
         }
     }
     if (nullRenderer) printf("[run] null renderer: %u triangles\n", s_nullTris);
+    h64_rtdump_close();
+    if (s_gfxCheckDir) h64_gfxcheck_end(sys);
     if (renderHash) printf("[run] render hash %08X (%u commands, %u triangles)\n", s_renderHash, s_nullCmds, s_nullTris);
     printf("[run] interrupts raised: SP %u, SI %u, AI %u, VI %u, PI %u, DP %u\n", sys->miRaised[0], sys->miRaised[1],
            sys->miRaised[2], sys->miRaised[3], sys->miRaised[4], sys->miRaised[5]);
@@ -1170,6 +1298,8 @@ int main(int argc, char **argv)
     for (i = 1; i < argc; i++)
         if (!strcmp(argv[i], "--verbose")) h64_log_set_level(H64_LOG_DEBUG);
     if (argc < 2) { usage(); return 2; }
+    if (!strcmp(argv[1], "--rt-play")) return h64_rtdump_play(argc - 2, argv + 2);
+    if (!strcmp(argv[1], "--rt-tris")) return h64_rtdump_tris(argc - 2, argv + 2);
     if (!strcmp(argv[1], "--version") || !strcmp(argv[1], "--unit"))
     {
         printf("Harissa64 V2 %s, %s-endian host, %d-bit pointers\n", H64_VERSION_STRING,

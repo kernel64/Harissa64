@@ -114,6 +114,20 @@ struct H64RdpState
     // Debug probe (h64test --probe X,Y,FRAME): every pixel write at (x, y) is logged.
     int probeOn;
     u32 probeX, probeY;
+    // Coverage statistics (h64test --rt-play --cvg-stats; NULL: none): what the
+    // coverage rules change, for a GPU renderer that keeps no coverage.
+    struct H64RdpCvgStats *cvgStats;
+};
+
+struct H64RdpCvgStats
+{
+    u64 pixels;              // pixels past the depth test (blender modes, not fill/copy)
+    u64 pixCov[9];           // their pixel coverage (0..8 samples)
+    u64 cocSuppressed;       // colour on coverage, no overflow: the memory colour kept
+    u64 cocSuppressedFull;   // ... of which pixel coverage 8 (inside the triangle)
+    u64 cocMemCov[8];        // memory coverage of the suppressed ones
+    u64 edgeBlend;           // blended because of a partial coverage (AA, no force blend)
+    u64 unblendedOverflow;   // AA without force blend, overflow: written unblended
 };
 
 // Texture unit (h64_rdp_tex.cpp)
@@ -131,6 +145,12 @@ void h64_rdp_fetch_texel(const H64RdpState *st, const H64RdpTile *tile, u32 s, u
 // them), when the format has a fast path (RGBA16 without TLUT, no S mask):
 // returns 0 otherwise.
 int h64_rdp_fetch_row_argb(const H64RdpState *st, const H64RdpTile *tile, u32 s0, u32 t, u32 n, int tlut, u32 *out);
+// The palette in TMEM as 256 A8R8G8B8 entries (tlutType: 0 RGBA16, 1 IA16),
+// for h64_rdp_fetch_row_ci.
+void h64_rdp_tlut_argb(const H64RdpState *st, int tlutType, u32 *pal);
+// The same for 4- and 8-bit textures through the palette (any format, as
+// h64_rdp_fetch_texel with tlut), no S mask; returns 0 otherwise.
+int h64_rdp_fetch_row_ci(const H64RdpState *st, const H64RdpTile *tile, u32 s0, u32 t, u32 n, const u32 *pal, u32 *out);
 // The state of the software RDP (allocated on first use).
 H64RdpState *h64_rdp_state(H64System *sys);
 // A fill rectangle into an 8-bit colour image written directly (the same

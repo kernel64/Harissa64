@@ -45,3 +45,42 @@ mp3_awful|Mario Party 3 (U).zip|mp3_awful.h64s|120|
 mp3_aces|Mario Party 3 (U).zip|mp3_aces.h64s|120|
 iss64_user1|International Superstar Soccer 64 (U).zip|iss64_user1.h64s|120|
 iss64_user2|International Superstar Soccer 64 (U).zip|iss64_user2.h64s|120|
+kirby_file|Kirby 64 - The Crystal Shards (U).zip|kirby_user1.h64s|120|
+kirby_stage|Kirby 64 - The Crystal Shards (U).zip|kirby_user3.h64s|120|
+kirby_ability|Kirby 64 - The Crystal Shards (U).zip|kirby_user4.h64s|120|
+re2_user1|Resident Evil 2 (U) (V1.1).zip|re2_user1.h64s|120|
+ki_user1|Killer Instinct Gold (U) (V1.2).zip|ki_user1.h64s|120|
+rs_issue31|Star Wars - Rogue Squadron (U) (M3).zip|rs_issue31.h64s|120|
+kirby_minigame|Kirby 64 - The Crystal Shards (U).zip|kirby_mg1.h64s|120|
+kirby_select|Kirby 64 - The Crystal Shards (U).zip|kirby_mg2.h64s|120|
+ssf2t_fight1|SSF2T 64.z64|ssf2t_fight1.h64s|120|
+ge_charsel|GoldenEye 007 (U).zip|ge_charsel.h64s|120|
+ge_2p_armed|GoldenEye 007 (U).zip|ge_2p_armed.h64s|120|
+i32_mp2_honey|Mario Party 2 (E).zip|i32_mp2_s1.h64s|420|START@100-106
+i32_b08_rug|SM64 Hack - B3313 0.8.z64|i32_b08_s2.h64s|300|
+i32_b08_door|SM64 Hack - B3313 0.8.z64|i32_b08_s3.h64s|300|
+# libdragon community ports (arcade emulators, game code NED): gameplay states made on the PC (2026-11-27)
+lib_sf2|Street Fighter II Collection.z64|lib_sf2.h64s|120|A@10-13,A@40-43,DR@20-50
+lib_tmnt|TMNT Arcade Double Pack.z64|lib_tmnt.h64s|120|A@10-13,A@40-43,DR@20-50
+lib_ww|Wild West Two-Pack.z64|lib_ww.h64s|120|A@10-13,A@40-43,DR@20-50
+lib_simp|Simpsons Arcade.z64|lib_simp.h64s|120|A@10-13,A@40-43,DR@20-50
+lib_xmen|X-Men Arcade.z64|lib_xmen.h64s|120|A@10-13,A@40-43,DR@20-50
+lib_wwf|WWF Wrestlefest 64.z64|lib_wwf.h64s|120|A@10-13,A@40-43,DR@20-50
+lib_xvsf|xvsf64v1.3.z64|lib_xvsf.h64s|120|A@10-13,A@40-43,DR@20-50
+lib_re64|ResidentEvil64 10-31-26 smooth.z64|lib_re64.h64s|120|A@10-13,A@40-43,DR@20-50
+lib_ssf2t|SSF2T 64.z64|lib_ssf2t.h64s|120|A@10-13,A@40-43,DR@20-50
+# SM64 hacks on F3DEX3 (graphics HLE run_f3dex3), states made on the PC (2026-11-27)
+f3x_rtyi|SM64 Hack - RTYI Demo 2.z64|f3x_rtyi.h64s|120|
+f3x_ma2|SM64 Hack - Mario Adventure 2 HF7.z64|f3x_ma2.h64s|120|
+# Star Revenge 4.9 (SM64 hack, ~40000 vertices a frame; late parse by ROM name), the user's state 1 (2026-11-30)
+sr49_user1|SM64 Hack - Star Revenge 4.9.z64|sr49_user1.h64s|120|
+# Issues 33/34: the user's states (2026-11-30)
+i34_sc_movie|StarCraft 64 (U).zip|i34_sc_user1.h64s|120|
+i34_bk_water|Banjo-Kazooie (U) (V1.0).zip|i34_bk_water.h64s|120|Y=-80@10-120,B@60-64,B@100-104
+i33_ge_s1|GoldenEye 007 (U).zip|i33_ge_s1.h64s|120|
+i33_ge_s2|GoldenEye 007 (U).zip|i33_ge_s2.h64s|120|
+sc_advisor|StarCraft 64 (U).zip|sc_user_s1.h64s|120|
+sc_mission|StarCraft 64 (U).zip|sc_mission.h64s|120|
+sc_brief|StarCraft 64 (U).zip|sc_user2_s1.h64s|120|
+sc_brief_map|StarCraft 64 (U).zip|sc_user2_s1.h64s|600|START@30-35
+sc_mission2|StarCraft 64 (U).zip|sc_mission2.h64s|120|

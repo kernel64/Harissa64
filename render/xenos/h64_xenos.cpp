@@ -112,6 +112,15 @@ struct TexBinding
     int clampS, clampT, mirrorS, mirrorT, wrapS, wrapT;
 };
 
+// A mip chain (texture LOD): its levels side by side in one linear texture (an
+// atlas; linear textures have no GPU mip levels on the Xbox 360), each at a
+// horizontal offset, level 0's height. The shader addresses the texels itself.
+// Per entry (tile): ea = (x offset, width, height, S addressing + 4 * T
+// addressing), eb = (a.s, a.t, b.s, b.t) with entry coordinate = base tile
+// coordinate * a + b (the tiles' shifts and lo); raw = units before the tile
+// shift per base texel (S, T). Unused entries repeat the last one.
+struct MipEntry { IDirect3DTexture9 *tex; u32 bytes; float ea[32], eb[32]; u32 aw, ah; float raw[2]; };
+
 struct Xenos
 {
     H64Renderer api;
@@ -145,12 +154,46 @@ struct Xenos
     // drawn by a later job (another snapshot); the range not yet used.
     u8 *ramShadow;
     u32 ramCopyLo, ramCopyHi, ramCopyGen;
+    // The same for the depth image: the range the copies wrote that the EDRAM
+    // depth has not taken yet (depth_from_ram), and the textures that carry it.
+    u32 zCopyLo, zCopyHi;
+    IDirect3DTexture9 *zUp[2];
+    int zUpNext;
+    IDirect3DPixelShader9 *psDepthUp;
     u32 freshGen, freshUsed;   // profile gfxCimgFromRdram: the job (loadRamGen) and its st->cimgFresh entries done
     int cpuFbNext;
 
     std::map<u64, IDirect3DPixelShader9 *> shaders;
+    // The same keys with the combined alpha replaced by full coverage (ALPHA_CVG_SEL, see setup_combined).
+    std::map<u64, IDirect3DPixelShader9 *> shadersCvg;
+    int alphaCvg;   // the next combiner_shader: alpha = coverage (1.0)
+    // Profile gfxScreenBlend: the same keys with the second cycle's
+    // (1 - T) * COMBINED + T left to the GPU's blender (see setup_combined).
+    std::map<u64, IDirect3DPixelShader9 *> shadersScreen;
+    std::map<u64, int> shaderT1Screen;
+    int screenBlend;   // the next combiner_shader: such a shader
+    int frameTmem;     // TMEM offset of the last load from the colour image itself (-1: none)
+    // Profile gfxScreenBlend: the last rectangle drawn into the depth image's
+    // memory (Mario Tennis's glow mask), not drawn but kept with the state and
+    // TMEM it had (maskSt), and where the last load from that memory went.
+    int maskValid;
+    u32 maskW[4];
+    u64 maskComb;
+    H64RdpState *maskSt, *maskTmp;
+    int maskTmem;
+    int forceScreen;   // setup_combined: screen blend whatever the combiner (draw_mask_screen)
     std::map<u64, int> shaderT1;   // per combiner shader: whether it samples t1 (unit 1)
     int usesT1;                    // the shader set by the last setup_combined
+    // Texture LOD (mip-mapping): a chain of tiles (each half the previous)
+    // decoded into one texture with mip levels, sampled per pixel at the
+    // RDP's level (KEY_LOD). curLevels: the levels of the triangles the next
+    // setup_combined draws (HLE triangles; 1 = no mip-mapping).
+    u32 curLevels, batchLevels;
+    int mipWarned;                 // the atlas creation failure is logged once
+    u32 mipRejectLogs;             // chains not used, logged so far (8 at most)
+    std::map<u64, MipEntry> mips;
+    u32 mipBytes;
+    struct { u32 gen, tile, levels, rf; IDirect3DTexture9 *tex; TexBinding b; u32 n; MipEntry e; } mipMemo;
     std::map<u64, TexEntry> textures;
     u32 textureBytes;   // memory held by the texture cache
     // Free textures by size (w << 16 | h), for reuse: CreateTexture is slow on
@@ -179,6 +222,7 @@ struct Xenos
     u32 batchFlags, batchTile;
     TexBinding batchTb0, batchTb1;
     float batchA[4], batchB[4];   // u0, v0, u1, v1 = s or t * A + B for the batch's tiles
+    int pointFloor;               // setup_combined: the GPU point-samples what the RDP point-samples (tc_affine)
 
     // Texture of each tile until TMEM or the tile changes.
     u32 tmemGen;
@@ -206,6 +250,9 @@ struct Xenos
     u8 staleTmem[512];  // per 64-bit TMEM word: written by a logged load from a GPU image, not since by another
     u32 staleCount;     // words set in staleTmem
     IDirect3DTexture9 *fbTex;   // set: bind_texture puts this image on unit 0 instead of decoding the tile
+    IDirect3DTexture9 *bgTex;   // set: get_texture gives this picture for tile 0 (bg_whole)
+    TexBinding bgBind;          // and its layout
+    int bgSkip;                 // a background was drawn whole: its strips' loads and rectangles are skipped
     float fbTexels[2];          // its N64 texels across [0, 1] (3-point filter sizes)
     struct { u32 gen; u32 rasterFlags; IDirect3DTexture9 *tex; TexBinding b; int chunk; u64 key; } memo[8];
     u64 lastTexKey;     // the cache key of lookup_texture's last texture
@@ -297,12 +344,24 @@ static Xenos *X(H64Renderer *r) { return (Xenos *)r; }
 // ---------------------------------------------------------------- shaders
 static int s_logCompiles;   // xenosdebug=18: every pixel shader compile is logged first
 
-static IDirect3DPixelShader9 *compile_ps(IDirect3DDevice9 *dev, const char *src)
+// Compiles a pixel shader to microcode (any thread); NULL on error, logged with the source.
+static LPD3DXBUFFER compile_ps_code(const char *src)
 {
     LPD3DXBUFFER code = NULL, err = NULL;
-    IDirect3DPixelShader9 *ps = NULL;
+    LARGE_INTEGER q0, q1, qf;
+    HRESULT hr;
     if (s_logCompiles) H64_WARN("[xenos] compile_ps (%u bytes): %.200s", (u32)strlen(src), src + (strlen(src) > 600 ? strlen(src) - 600 : 0));
-    HRESULT hr = D3DXCompileShader(src, (UINT)strlen(src), NULL, NULL, "main", "ps_3_0", 0, &code, &err, NULL);
+    QueryPerformanceCounter(&q0);
+    hr = D3DXCompileShader(src, (UINT)strlen(src), NULL, NULL, "main", "ps_3_0", 0, &code, &err, NULL);
+    QueryPerformanceCounter(&q1);
+    {
+        double ms;
+        QueryPerformanceFrequency(&qf);
+        ms = (double)(q1.QuadPart - q0.QuadPart) * 1000.0 / (double)qf.QuadPart;
+        if (ms > 20.0)   // the console's compiler is slow: a stutter the first time a mode is drawn
+            H64_INFO("[xenos] pixel shader compiled in %.0f ms (%u bytes%s)", ms, (u32)strlen(src),
+                     strstr(src, "#define LODMODE") ? ", texture LOD" : "");
+    }
     if (FAILED(hr))
     {
         // The error and the source, line by line (the log sink takes one line at a time).
@@ -321,11 +380,125 @@ static IDirect3DPixelShader9 *compile_ps(IDirect3DDevice9 *dev, const char *src)
             if (*p == '\n') p++;
         }
         if (err) err->Release();
+        if (code) code->Release();
         return NULL;
     }
-    dev->CreatePixelShader((const DWORD *)code->GetBufferPointer(), &ps);
-    code->Release();
     if (err) err->Release();
+    return code;
+}
+
+// ------------------------------------------------- pixel shader cache on disk
+// The console's compiler takes 20-40 ms an ordinary shader and 150-500 ms a
+// texture LOD one, so a drawing mode met for the first time stutters. Compiled
+// shaders are kept in one file (h64_xenos_set_shader_cache), keyed by a hash of
+// their source: the stutter happens once per mode, not once per session (as
+// Dolphin's and Xenia's shader caches do). File: "H64PSC01" then records
+// {u64 key, u32 bytes, microcode}, host order; a cut record ends the reading.
+// Only the device's thread compiles, so no lock.
+static const char s_cacheMagic[8] = { 'H', '6', '4', 'P', 'S', 'C', '0', '1' };
+static const u32 SHADER_CACHE_MAX = 16u << 20;   // larger: started again (old modes pile up)
+static char s_cachePath[160];
+static int s_cacheLoaded;
+static u32 s_cacheBytes, s_cacheHits, s_cacheAdds;
+static std::map<u64, std::vector<u8> > s_cache;
+
+static u64 shader_key(const char *src)
+{
+    u64 h = 0xCBF29CE484222325ull;
+    const u8 *p = (const u8 *)src;
+    while (*p) { h ^= *p++; h *= 0x100000001B3ull; }
+    return h ^ ((u64)(p - (const u8 *)src) << 40);
+}
+
+static void shader_cache_load(void)
+{
+    FILE *f;
+    long size;
+    u8 *data;
+    s_cacheLoaded = 1;
+    if (!s_cachePath[0]) return;
+    f = fopen(s_cachePath, "rb");
+    if (!f) return;
+    fseek(f, 0, SEEK_END);
+    size = ftell(f);
+    fseek(f, 0, SEEK_SET);
+    data = size > 8 && size <= (long)SHADER_CACHE_MAX ? (u8 *)malloc(size) : NULL;
+    if (data && fread(data, 1, size, f) == (size_t)size && !memcmp(data, s_cacheMagic, 8))
+    {
+        long at = 8;
+        while (at + 12 <= size)
+        {
+            u64 key;
+            u32 n;
+            memcpy(&key, data + at, 8);
+            memcpy(&n, data + at + 8, 4);
+            if (n == 0 || n > (u32)(size - at - 12)) break;   // cut short (power off while writing)
+            s_cache[key].assign(data + at + 12, data + at + 12 + n);
+            at += 12 + n;
+        }
+        s_cacheBytes = (u32)at;
+    }
+    free(data);
+    fclose(f);
+    if (!s_cacheBytes) remove(s_cachePath);   // not ours, too large or damaged: start again
+    H64_INFO("[xenos] shader cache %s: %u shaders, %u KB", s_cachePath, (u32)s_cache.size(), s_cacheBytes >> 10);
+}
+
+static void shader_cache_add(u64 key, const void *code, u32 n)
+{
+    FILE *f;
+    if (!s_cachePath[0] || !n || s_cacheBytes + 12 + n > SHADER_CACHE_MAX) return;
+    s_cache[key].assign((const u8 *)code, (const u8 *)code + n);
+    // Appended with a seek to the end ("ab" is not trusted on the console:
+    // FILE_APPEND_DATA writes landed at offset 0).
+    f = s_cacheBytes ? fopen(s_cachePath, "r+b") : NULL;
+    if (!f)
+    {
+        f = fopen(s_cachePath, "wb");
+        if (!f) return;
+        fwrite(s_cacheMagic, 1, 8, f);
+        s_cacheBytes = 8;
+    }
+    fseek(f, 0, SEEK_END);
+    if (fwrite(&key, 8, 1, f) == 1 && fwrite(&n, 4, 1, f) == 1 && fwrite(code, 1, n, f) == n)
+        s_cacheBytes += 12 + n;
+    fclose(f);
+    s_cacheAdds++;
+}
+
+void h64_xenos_set_shader_cache(const char *path)
+{
+    if (!strcmp(s_cachePath, path ? path : "")) return;   // kept from the previous game
+    strncpy(s_cachePath, path ? path : "", sizeof(s_cachePath) - 1);
+    s_cachePath[sizeof(s_cachePath) - 1] = 0;
+    s_cache.clear();
+    s_cacheBytes = 0;
+    s_cacheLoaded = 0;
+}
+
+static IDirect3DPixelShader9 *compile_ps(IDirect3DDevice9 *dev, const char *src)
+{
+    IDirect3DPixelShader9 *ps = NULL;
+    LPD3DXBUFFER code;
+    u64 key = shader_key(src);
+    std::map<u64, std::vector<u8> >::iterator it;
+    if (!s_cacheLoaded) shader_cache_load();
+    it = s_cache.find(key);
+    if (it != s_cache.end())
+    {
+        dev->CreatePixelShader((const DWORD *)&it->second[0], &ps);
+        if (ps)
+        {
+            s_cacheHits++;
+            return ps;
+        }
+        s_cache.erase(it);   // refused: compiled again below
+    }
+    code = compile_ps_code(src);
+    if (!code) return NULL;
+    dev->CreatePixelShader((const DWORD *)code->GetBufferPointer(), &ps);
+    if (ps) shader_cache_add(key, code->GetBufferPointer(), (u32)code->GetBufferSize());
+    code->Release();
     return ps;
 }
 
@@ -376,6 +549,12 @@ static const char s_psMixSource[] =
 static const char s_psCopySource[] =
     "sampler t0 : register(s0);\n"
     "float4 main(float4 col : COLOR0, float4 tc : TEXCOORD0) : COLOR { return tex2D(t0, tc.xy); }\n";
+
+// Writes a depth image decoded on the CPU (R32F) into the EDRAM depth.
+static const char s_psDepthUpSource[] =
+    "sampler t0 : register(s0);\n"
+    "struct PSOUT { float4 c : COLOR; float d : DEPTH; };\n"
+    "PSOUT main(float4 col : COLOR0, float4 tc : TEXCOORD0) { PSOUT o; float d = tex2D(t0, tc.xy).r; o.c = float4(d, frac(d * 16.0), 0.0, 1.0); o.d = d; return o; }\n";
 
 // Edge smoothing at display time, in place of the VI's anti-aliasing filter
 // (all three games run the VI in "AA and resample" mode, which blends the
@@ -455,24 +634,123 @@ static const char *a_c(u32 s)
     return t[s & 7];
 }
 
-enum { KEY_TWO_CYCLE = 1, KEY_FOG = 2, KEY_DEPTH = 4, KEY_3POINT = 8, KEY_ADITHER = 16 };
+// KEY_LODLIN: with KEY_LOD and without KEY_3POINT, bilinear (else point).
+// KEY_FOG: fog by shade alpha; KEY_FOGC: fog by the combined alpha (2 cycles).
+enum { KEY_TWO_CYCLE = 1, KEY_FOG = 2, KEY_DEPTH = 4, KEY_3POINT = 8, KEY_ADITHER = 16, KEY_LOD = 32, KEY_LODLIN = 64,
+       KEY_FOGC = 128 };
 #define TRI_ZOUT 0x100   // batch flag beside H64_TRI_*: a vertex Z outside the RDP range
 
 // In the second cycle the RDP's TEXEL0 input is texel 1 and TEXEL1 is the next
 // pixel's texel 0 (pipelining; ParaLLEl-RDP's shading follows it): t0 and t1
 // swap there. OoT's Kokiri paths take their alpha from "TEXEL1" in cycle 2,
 // i.e. from the I4 mask in tile 0: with t1 they came out opaque.
-static void combiner_cycle(char *out, size_t len, const H64RdpCombiner *c, int second)
+// The RDP computes (a - b) * c + d in 9-bit signed arithmetic around 128
+// (ParaLLEl-RDP combiner.h, clamping.h): a result over 383 wraps to dark
+// values, under -128 to white, and only then is it clamped to 0..255 (the
+// last cycle; the first of two passes its result on unclamped). Saturating
+// instead turned (1 - PRIM) * TEXEL0 + 1 white where the RDP shows the wrapped
+// texture (render tests, combiner_1cycle). In 0..1 units: 1.0 = 255.
+static const char s_psWrap9Source[] =
+    "float4 w9n(float4 x) { float4 t = x * 255.0 - 128.0; t -= 512.0 * floor((t + 256.0) / 512.0); return (t + 128.0) / 255.0; }\n"
+    "float4 w9(float4 x) { return saturate(w9n(x)); }\n";
+
+// Texture LOD (KEY_LOD), after the RDP (h64_rdp_compute_lod, ParaLLEl-RDP
+// texture.h): lod = the largest of the four derivatives of the texture
+// coordinates before the tile shift, in texels; level floor(log2(lod)),
+// LOD fraction lod / 2^level - 1; past the last level: the last one, fraction
+// 1; magnified (lod < 1): level 0 on both units and fraction 0 (1 with a
+// single level), or with detail or sharpen the base tile and the next, the
+// fraction max(min level, lod) (minus 1 for sharpen). Detail: the base tile is
+// the detail texture, the chain starts at the next tile (TEXEL0 = level + 1).
+// TEXEL0 and TEXEL1 are atlas entries k0 and k1.
+// The tiles sit side by side in one texture (MipEntry), each entry with its
+// own transform from the base tile's coordinates (p = sb * a + b: the tile's
+// shift and lo), size and addressing, so the shader filters (point, bilinear
+// or the RDP's 3-point) in each tile's own texel coordinates.
+// Constants: c10 lodc = (last level, filter, mode, min level); c11..c18 per
+// entry (x offset, width, height, S addressing + 4 * T addressing: 0 wrap,
+// 1 clamp, 2 mirror); c19..c26 per entry (a.s, a.t, b.s, b.t); c27 = (atlas
+// width, height, raw units per base texel S, T).
+static const char s_psLodSource[] =
+    "float4 mA0 : register(c11); float4 mA1 : register(c12); float4 mA2 : register(c13); float4 mA3 : register(c14);\n"
+    "float4 mA4 : register(c15); float4 mA5 : register(c16); float4 mA6 : register(c17); float4 mA7 : register(c18);\n"
+    "float4 mB0 : register(c19); float4 mB1 : register(c20); float4 mB2 : register(c21); float4 mB3 : register(c22);\n"
+    "float4 mB4 : register(c23); float4 mB5 : register(c24); float4 mB6 : register(c25); float4 mB7 : register(c26);\n"
+    "float4 atl : register(c27);\n"
+    "float4 lodA(float k) {\n"
+    "  return k < 0.5 ? mA0 : k < 1.5 ? mA1 : k < 2.5 ? mA2 : k < 3.5 ? mA3 : k < 4.5 ? mA4 : k < 5.5 ? mA5 : k < 6.5 ? mA6 : mA7;\n"
+    "}\n"
+    "float4 lodB(float k) {\n"
+    "  return k < 0.5 ? mB0 : k < 1.5 ? mB1 : k < 2.5 ? mB2 : k < 3.5 ? mB3 : k < 4.5 ? mB4 : k < 5.5 ? mB5 : k < 6.5 ? mB6 : mB7;\n"
+    "}\n"
+    // Texel addresses inside an entry: columns b.x, b.x + 1 and rows b.y, b.y + 1
+    // at once (one float4: the per-tap version took the console's compiler
+    // 150-380 ms per shader), each wrapped, clamped or mirrored as its axis says.
+    "float4 lodaddr(float2 b, float4 e) {\n"
+    "  float mt = floor(e.w * 0.25), ms = e.w - 4.0 * mt;\n"
+    "  float4 i = float4(b.x, b.x + 1.0, b.y, b.y + 1.0), sz = e.yyzz, md = float4(ms, ms, mt, mt);\n"
+    "  float4 w = i - sz * floor(i / sz);\n"
+    "  float4 m = i - 2.0 * sz * floor(i / (2.0 * sz));\n"
+    "  m = m < sz ? m : 2.0 * sz - 1.0 - m;\n"
+    "  float4 a = md < 0.5 ? w : (md < 1.5 ? clamp(i, 0.0, sz - 1.0) : m);\n"
+    "  return float4((e.x + a.xy + 0.5) / atl.x, (a.zw + 0.5) / atl.y);\n"
+    "}\n"
+    // LODMODE (defined before this text by the shader key): 0 point, 1 bilinear,
+    // 2 the RDP's 3-point; one filter per shader keeps it short.
+    "float4 lodfetch(sampler s, float2 sb, float k) {\n"
+    "  float4 e = lodA(k), t = lodB(k);\n"
+    "  float2 p = sb * t.xy + t.zw;\n"
+    "  float2 b = floor(p);\n"
+    "  float4 uv = lodaddr(b, e);\n"
+    "  float4 c00 = tex2Dlod(s, float4(uv.x, uv.z, 0.0, 0.0));\n"
+    "#if LODMODE == 0\n"
+    "  return c00;\n"
+    "#else\n"
+    "  float2 f = p - b;\n"
+    "  float4 c10 = tex2Dlod(s, float4(uv.y, uv.z, 0.0, 0.0));\n"
+    "  float4 c01 = tex2Dlod(s, float4(uv.x, uv.w, 0.0, 0.0));\n"
+    "  float4 c11 = tex2Dlod(s, float4(uv.y, uv.w, 0.0, 0.0));\n"
+    "#if LODMODE == 1\n"
+    "  return lerp(lerp(c00, c10, f.x), lerp(c01, c11, f.x), f.y);\n"
+    "#else\n"
+    "  return (f.x + f.y < 1.0) ? c00 + f.x * (c10 - c00) + f.y * (c01 - c00)\n"
+    "                           : c11 + (1.0 - f.x) * (c01 - c11) + (1.0 - f.y) * (c10 - c11);\n"
+    "#endif\n"
+    "#endif\n"
+    "}\n";
+// KEY_LOD's TEXEL0/TEXEL1; lodc2 (c28): x 0 plain, 1 detail, 2 sharpen.
+static const char s_psLodMain[] =
+    "  float2 sb = tc.xy * tsize0.xy - 0.5;\n"   // base tile texel coordinates (tex_coord adds half a texel)
+    "  float2 ddxs = ddx(sb) * atl.zw, ddys = ddy(sb) * atl.zw;\n"   // in texels before the tile shift
+    "  float lodm = max(max(abs(ddxs.x), abs(ddxs.y)), max(abs(ddys.x), abs(ddys.y)));\n"
+    "  float lv0 = 0.0, k0 = 0.0, k1 = 0.0, lfr = lodc.x < 0.5 ? 1.0 : 0.0;\n"
+    "  bool dist = false;\n"
+    "  if (lodm >= 1.0) {\n"
+    "    lv0 = floor(log2(lodm));\n"
+    "    if (lv0 >= lodc.x) { lv0 = lodc.x; dist = true; lfr = 1.0; }\n"
+    "    else lfr = saturate(lodm * exp2(-lv0) - 1.0);\n"
+    "    k0 = lv0; k1 = dist ? lv0 : lv0 + 1.0;\n"
+    "    if (lodc2.x > 0.5 && lodc2.x < 1.5) { k0 = lv0 + 1.0; k1 = dist ? lv0 + 1.0 : lv0 + 2.0; }\n"   // detail
+    "  } else if (lodc2.x > 0.5) {\n"   // magnified, detail or sharpen
+    "    k0 = 0.0; k1 = 1.0;\n"
+    "    lfr = max(lodc.w, lodm) - (lodc2.x > 1.5 ? 1.0 : 0.0);\n"
+    "  }\n"
+    "  float4 t0 = lodfetch(s0, sb, k0);\n"
+    "  float4 t1 = lodfetch(s1, sb, k1);\n"
+    "  float4 lodv = lfr.xxxx;\n";
+
+static void combiner_cycle(char *out, size_t len, const H64RdpCombiner *c, int second, int last)
 {
     char *p;
     const char *ra = rgb_a(c->rgbMulAdd), *rb = rgb_b(c->rgbMulSub), *rc = rgb_c(c->rgbMul), *rd = rgb_d(c->rgbAdd);
     // Only constants (0.0, 1.0) make a scalar, which the XDK's float3() does
     // not take: the shader did not compile and the fallback drew instead.
     int scalar = isdigit((u8)ra[0]) && isdigit((u8)rb[0]) && isdigit((u8)rc[0]) && isdigit((u8)rd[0]);
-    sprintf_s(out, len,
-              scalar ? "  comb = float4(saturate((%s - %s) * %s + %s).xxx, saturate((%s - %s) * %s + %s));\n"
-                     : "  comb = float4(float3(saturate((%s - %s) * %s + %s)), saturate((%s - %s) * %s + %s));\n",
-              ra, rb, rc, rd, a_abd(c->aMulAdd), a_abd(c->aMulSub), a_c(c->aMul), a_abd(c->aAdd));
+    char fmt[128];
+    sprintf_s(fmt, sizeof(fmt), scalar ? "  comb = %s(float4(((%%s - %%s) * %%s + %%s).xxx, (%%s - %%s) * %%s + %%s));\n"
+                                       : "  comb = %s(float4(float3((%%s - %%s) * %%s + %%s), (%%s - %%s) * %%s + %%s));\n",
+              last ? "w9" : "w9n");
+    sprintf_s(out, len, fmt, ra, rb, rc, rd, a_abd(c->aMulAdd), a_abd(c->aMulSub), a_c(c->aMul), a_abd(c->aAdd));
     if (!second) return;
     for (p = out; *p; p++)
         if (p[0] == 't' && (p[1] == '0' || p[1] == '1') && p[2] == '.')
@@ -502,19 +780,54 @@ static const char s_ps3PointSource[] =
 static IDirect3DPixelShader9 *combiner_shader(Xenos *x, u32 flags)
 {
     u64 key = (x->combineRaw & 0x00FFFFFFFFFFFFFFull) | ((u64)flags << 56);
-    std::map<u64, IDirect3DPixelShader9 *>::iterator it = x->shaders.find(key);
-    char src[4096], c0[512], c1[512], dbg[256];
+    std::map<u64, IDirect3DPixelShader9 *> &shaders = x->screenBlend ? x->shadersScreen : x->alphaCvg ? x->shadersCvg : x->shaders;
+    std::map<u64, int> &t1map = x->screenBlend ? x->shaderT1Screen : x->shaderT1;
+    std::map<u64, IDirect3DPixelShader9 *>::iterator it = shaders.find(key);
+    // static: ~20 KB, too much for a worker thread's stack (one thread compiles shaders at a time)
+    static char src[12288], c0[512], c1[512], dbg[256], texs[2048], lodsrc[6144];
     IDirect3DPixelShader9 *ps;
-    if (it != x->shaders.end())
+    if (it != shaders.end())
     {
-        x->usesT1 = x->shaderT1[key];
+        x->usesT1 = t1map[key];
         return it->second;
     }
-    combiner_cycle(c0, sizeof(c0), &x->st->combiner[0], 0);
-    if (flags & KEY_TWO_CYCLE) combiner_cycle(c1, sizeof(c1), &x->st->combiner[1], 1);
+    combiner_cycle(c0, sizeof(c0), &x->st->combiner[0], 0, !(flags & KEY_TWO_CYCLE));
+    if (flags & KEY_TWO_CYCLE) combiner_cycle(c1, sizeof(c1), &x->st->combiner[1], 1, 1);
     else c1[0] = 0;
+    // Profile gfxScreenBlend: the second cycle's (1 - T) * COMBINED + T, T the
+    // frame behind the pixel, is done by the blender (src * (1 - dest) + dest):
+    // the shader gives the first cycle's result, clamped.
+    if (x->screenBlend) strcpy(c1, "  comb = saturate(comb);\n");
+    // ALPHA_CVG_SEL without CVG_X_ALPHA: the RDP's alpha (blender, alpha
+    // compare) is the pixel's coverage, full inside a primitive, whatever
+    // the combiner gave (combiner_cycle1 in h64_rdp_render.cpp).
+    if (x->alphaCvg)
+    {
+        char *last = (flags & KEY_TWO_CYCLE) ? c1 : c0;
+        size_t n = strlen(last);
+        if (n + 24 < sizeof(c0)) strcpy(last + n, "  comb.a = 1.0;\n");
+    }
     x->usesT1 = strstr(c0, "t1.") || strstr(c1, "t1.");
-    x->shaderT1[key] = x->usesT1;
+    t1map[key] = x->usesT1;
+    if (flags & KEY_LOD)
+    {
+        // The combiner's LOD fraction (misc.w, a constant) becomes the pixel's (lodv.w).
+        char *p;
+        for (p = strstr(c0, "misc.w"); p; p = strstr(p + 4, "misc.w")) memcpy(p, "lodv", 4);
+        for (p = strstr(c1, "misc.w"); p; p = strstr(p + 4, "misc.w")) memcpy(p, "lodv", 4);
+    }
+    lodsrc[0] = 0;
+    if (flags & KEY_LOD)
+        sprintf_s(lodsrc, sizeof(lodsrc), "#define LODMODE %d\n%s",
+                  (flags & KEY_3POINT) ? 2 : (flags & KEY_LODLIN) ? 1 : 0, s_psLodSource);
+    {
+        // TEXEL0/TEXEL1: one tile each, or (texture LOD) the pixel's levels of the mip chain.
+        if (flags & KEY_LOD) strcpy(texs, s_psLodMain);
+        else
+            sprintf_s(texs, sizeof(texs), "  float4 t0 = %s;\n  float4 t1 = %s;\n",
+                      (flags & KEY_3POINT) ? "tex3p(s0, tc.xy, tsize0)" : "tex2D(s0, tc.xy)",
+                      (flags & KEY_3POINT) ? "tex3p(s1, tc.zw, tsize1)" : "tex2D(s1, tc.zw)");
+    }
     if (x->debug == 1) { strcpy(c0, "  comb = float4(1.0, 0.0, 0.0, 1.0);\n"); c1[0] = 0; }
     if (x->debug == 2) { strcpy(c0, "  comb = float4(shade.rgb, 1.0);\n"); c1[0] = 0; }
     if (x->debug == 3) { strcpy(c0, "  comb = float4(t0.rgb, 1.0);\n"); c1[0] = 0; }
@@ -539,13 +852,14 @@ static IDirect3DPixelShader9 *combiner_shader(Xenos *x, u32 flags)
               "float4 zbias : register(c7);\n"
               "float4 tsize0 : register(c8);\n"
               "float4 tsize1 : register(c9);\n"
-              "%s"
+              "float4 lodc : register(c10);\n"
+              "float4 lodc2 : register(c28);\n"
+              "%s%s%s"
               "struct PSOUT { float4 c : COLOR; %s };\n"
               "PSOUT main(float4 col : COLOR0, float4 tc : TEXCOORD0, float4 lcol : TEXCOORD1, float4 lw : TEXCOORD2, float2 vpos : VPOS) {\n"
               "  PSOUT o;\n"
               "  float4 shade = saturate(lcol / lw.x);\n"
-              "  float4 t0 = %s;\n"
-              "  float4 t1 = %s;\n"
+              "%s"
               "  float4 noise = frac(sin(dot(vpos, float2(12.9898, 78.233))) * 43758.5453);\n"
               "  float4 comb = float4(0.0, 0.0, 0.0, 0.0);\n"
               "%s%s%s%s"
@@ -553,11 +867,11 @@ static IDirect3DPixelShader9 *combiner_shader(Xenos *x, u32 flags)
               "%s%s"
               "  return o;\n"
               "}\n",
-              (flags & KEY_3POINT) ? s_ps3PointSource : "",
+              s_psWrap9Source, (flags & KEY_3POINT) ? s_ps3PointSource : "", lodsrc,
               (flags & KEY_DEPTH) ? "float d : DEPTH;" : "",
-              (flags & KEY_3POINT) ? "tex3p(s0, tc.xy, tsize0)" : "tex2D(s0, tc.xy)",
-              (flags & KEY_3POINT) ? "tex3p(s1, tc.zw, tsize1)" : "tex2D(s1, tc.zw)",
-              c0, c1, (flags & KEY_FOG) ? "  comb.rgb = lerp(comb.rgb, fogc.rgb, shade.a);\n" : "",
+              texs,
+              c0, c1, (flags & KEY_FOG) ? "  comb.rgb = lerp(comb.rgb, fogc.rgb, shade.a);\n" :
+                      (flags & KEY_FOGC) ? "  comb.rgb = lerp(comb.rgb, fogc.rgb, saturate(comb.a));\n" : "",
               // Dithered alpha compare: the RDP keeps a pixel whose alpha is at
               // least a random threshold (pixel noise): a grainy translucency.
               (flags & KEY_ADITHER) ? "  clip(comb.a - noise.x);\n" : "",
@@ -576,7 +890,7 @@ static IDirect3DPixelShader9 *combiner_shader(Xenos *x, u32 flags)
         H64_WARN("[xenos]   c1: %s", c1);
     }
     ps = compile_ps(x->dev, src);
-    x->shaders[key] = ps;
+    shaders[key] = ps;
     x->stats.shaderCompiles++;
     return ps;
 }
@@ -603,6 +917,15 @@ static void retire_all_textures(Xenos *x)
     }
     x->textures.clear();
     x->textureBytes = 0;
+    {
+        std::map<u64, MipEntry>::iterator mi;
+        for (mi = x->mips.begin(); mi != x->mips.end(); ++mi)
+            if (mi->second.tex) mi->second.tex->Release();
+        x->mips.clear();
+        x->mipBytes = 0;
+        x->mipMemo.gen = 0xFFFFFFFFu;
+        x->mipMemo.tex = NULL;
+    }
     {
         u32 c, k;
         for (c = 0; c < ARENA_CHUNKS; c++)
@@ -988,6 +1311,7 @@ static IDirect3DTexture9 *get_texture(Xenos *x, u32 tileIndex, TexBinding *b)
     IDirect3DTexture9 *tex;
     u64 key;
     x->hdBound = 0;
+    if (x->bgTex && t == 0) { *b = x->bgBind; return x->bgTex; }   // bg_whole's picture
     if (x->win.active && x->win.tile == t) return lookup_texture(x, t, b);   // (lookup_texture marks the chunk)
     if (x->memo[t].gen == x->tmemGen && x->memo[t].rasterFlags == rf && x->memo[t].tex)
     {
@@ -1097,6 +1421,64 @@ static int arena_alloc(Xenos *x, u32 size, u32 *offset)
 
 static void resolve_loads(Xenos *x);
 
+// Uploads x->decodeBuf (w x h ARGB texels) as a texture for cache key `key`:
+// into the arena when it fits, else a pooled or new texture. 0: failed.
+static int upload_decoded(Xenos *x, u64 key, u32 w, u32 h, TexEntry *e)
+{
+    u32 y;
+    D3DLOCKED_RECT lr;
+    {
+        // Linear textures: rows 256-byte aligned, data 4 KB aligned.
+        u32 pitch = (w * 4 + 255) & ~255u, offset;
+        if (!(x->sys->options.gfxBigTexPool && pitch * h > ARENA_CHUNK / 2) && arena_alloc(x, pitch * h, &offset))
+        {
+            u64 c0 = h64_prof_now(x->sys);
+            IDirect3DTexture9 *t9 = new D3DTexture;
+            u8 *dst = x->arena + offset;
+            XGSetTextureHeader(w, h, 1, 0, D3DFMT_LIN_A8R8G8B8, (D3DPOOL)0, 0, XGHEADER_CONTIGUOUS_MIP_OFFSET, pitch, t9, NULL, NULL);
+            XGOffsetResourceAddress(t9, dst);
+            for (y = 0; y < h; y++) memcpy(dst + y * pitch, &x->decodeBuf[y * w], w * 4);
+            __sync();   // out of the write-combining buffers before the GPU reads it
+            e->tex = t9;
+            e->chunk = (int)(offset / ARENA_CHUNK);
+            x->arenaKeys[e->chunk].push_back(key);
+            x->arenaHeaders[e->chunk].push_back(t9);
+            x->stats.arenaTextures++;
+            x->stats.tCreate += h64_prof_now(x->sys) - c0;
+        }
+    }
+    if (!e->tex)
+    {
+        std::map<u32, std::vector<IDirect3DTexture9 *> >::iterator pit = x->pool.find((w << 16) | h);
+        if (pit != x->pool.end() && !pit->second.empty())
+        {
+            e->tex = pit->second.back();
+            pit->second.pop_back();
+            x->poolBytes -= w * h * 4;
+        }
+        else
+        {
+            u64 c0 = h64_prof_now(x->sys);
+            if (FAILED(x->dev->CreateTexture(w, h, 1, 0, D3DFMT_LIN_A8R8G8B8, D3DPOOL_DEFAULT, &e->tex, NULL)) || !e->tex)
+                return 0;
+            x->stats.textureCreates++;
+            x->stats.tCreate += h64_prof_now(x->sys) - c0;
+        }
+        {
+            u64 l0 = h64_prof_now(x->sys);
+            if (SUCCEEDED(e->tex->LockRect(0, &lr, NULL, 0)))
+            {
+                for (y = 0; y < h; y++)
+                    memcpy((u8 *)lr.pBits + y * lr.Pitch, &x->decodeBuf[y * w], w * 4);
+                e->tex->UnlockRect(0);
+            }
+            x->stats.tLock += h64_prof_now(x->sys) - l0;
+        }
+        x->textureBytes += w * h * 4;
+    }
+    return 1;
+}
+
 static IDirect3DTexture9 *lookup_texture(Xenos *x, u32 tileIndex, TexBinding *b)
 {
     const H64RdpState *st = x->st;
@@ -1106,7 +1488,6 @@ static IDirect3DTexture9 *lookup_texture(Xenos *x, u32 tileIndex, TexBinding *b)
     u32 rowBytes, rows, i, y;
     std::map<u64, TexEntry>::iterator it;
     TexEntry e;
-    D3DLOCKED_RECT lr;
     tile_layout(t, b, (st->rasterFlags & RS_COPY) != 0, x->sys->options.gfxMaskToTile, (st->rasterFlags & RS_TLUT) != 0);
     if (x->win.active && x->win.tile == (tileIndex & 7))
     {
@@ -1237,12 +1618,15 @@ static IDirect3DTexture9 *lookup_texture(Xenos *x, u32 tileIndex, TexBinding *b)
     e.chunk = -1;
     {
         // Decode into a cached buffer first: texture memory is write-combined.
-        u32 count = b->w * b->h, xx;
+        u32 count = b->w * b->h, xx, pal[256];
+        int ciRows = tlut && t->size <= 1 && !t->maskS;
         u64 f0 = h64_prof_now(x->sys);
         if (x->decodeBuf.size() < count) x->decodeBuf.resize(count);
+        if (ciRows) h64_rdp_tlut_argb(st, tlutType, pal);
         for (y = 0; y < b->h; y++)
         {
             s32 ty = mask_coord(t->maskT, (t->flags & TILE_MIRROR_T) != 0, (s32)y + b->oy);
+            if (ciRows && h64_rdp_fetch_row_ci(st, t, (u32)b->ox, (u32)ty, b->w, pal, &x->decodeBuf[y * b->w])) continue;
             if (h64_rdp_fetch_row_argb(st, t, (u32)b->ox, (u32)ty, b->w, tlut, &x->decodeBuf[y * b->w])) continue;
             if (t->fmt == 1 && t->size == 2 && !tlut)
             {
@@ -1283,55 +1667,7 @@ static IDirect3DTexture9 *lookup_texture(Xenos *x, u32 tileIndex, TexBinding *b)
                      x->decodeBuf[3 % count], x->decodeBuf[count / 2]);
         }
     }
-    {
-        // Linear textures: rows 256-byte aligned, data 4 KB aligned.
-        u32 pitch = (b->w * 4 + 255) & ~255u, offset;
-        if (!(x->sys->options.gfxBigTexPool && pitch * b->h > ARENA_CHUNK / 2) && arena_alloc(x, pitch * b->h, &offset))
-        {
-            u64 c0 = h64_prof_now(x->sys);
-            IDirect3DTexture9 *t9 = new D3DTexture;
-            u8 *dst = x->arena + offset;
-            XGSetTextureHeader(b->w, b->h, 1, 0, D3DFMT_LIN_A8R8G8B8, (D3DPOOL)0, 0, XGHEADER_CONTIGUOUS_MIP_OFFSET, pitch, t9, NULL, NULL);
-            XGOffsetResourceAddress(t9, dst);
-            for (y = 0; y < b->h; y++) memcpy(dst + y * pitch, &x->decodeBuf[y * b->w], b->w * 4);
-            __sync();   // out of the write-combining buffers before the GPU reads it
-            e.tex = t9;
-            e.chunk = (int)(offset / ARENA_CHUNK);
-            x->arenaKeys[e.chunk].push_back(key);
-            x->arenaHeaders[e.chunk].push_back(t9);
-            x->stats.arenaTextures++;
-            x->stats.tCreate += h64_prof_now(x->sys) - c0;
-        }
-    }
-    if (!e.tex)
-    {
-        std::map<u32, std::vector<IDirect3DTexture9 *> >::iterator pit = x->pool.find((b->w << 16) | b->h);
-        if (pit != x->pool.end() && !pit->second.empty())
-        {
-            e.tex = pit->second.back();
-            pit->second.pop_back();
-            x->poolBytes -= b->w * b->h * 4;
-        }
-        else
-        {
-            u64 c0 = h64_prof_now(x->sys);
-            if (FAILED(x->dev->CreateTexture(b->w, b->h, 1, 0, D3DFMT_LIN_A8R8G8B8, D3DPOOL_DEFAULT, &e.tex, NULL)) || !e.tex)
-                return x->dummy;
-            x->stats.textureCreates++;
-            x->stats.tCreate += h64_prof_now(x->sys) - c0;
-        }
-        {
-            u64 l0 = h64_prof_now(x->sys);
-            if (SUCCEEDED(e.tex->LockRect(0, &lr, NULL, 0)))
-            {
-                for (y = 0; y < b->h; y++)
-                    memcpy((u8 *)lr.pBits + y * lr.Pitch, &x->decodeBuf[y * b->w], b->w * 4);
-                e.tex->UnlockRect(0);
-            }
-            x->stats.tLock += h64_prof_now(x->sys) - l0;
-        }
-        x->textureBytes += e.w * e.h * 4;
-    }
+    if (!upload_decoded(x, key, b->w, b->h, &e)) return x->dummy;
     x->textures[key] = e;
     x->lookupChunk = e.chunk;
     if (e.chunk >= 0) x->chunkUse[e.chunk] = x->presentCount;
@@ -1347,6 +1683,180 @@ static IDirect3DTexture9 *lookup_texture(Xenos *x, u32 tileIndex, TexBinding *b)
         x->stats.bigRect = x->win.active;
     }
     return e.tex;
+}
+
+// Texture LOD: tiles tile .. tile + n - 1 (n = levels, + 1 with detail: the
+// detail tile first) decoded side by side into one atlas texture (MipEntry),
+// each with its own coordinate transform, size and addressing, so any chain
+// the RDP can sample is sampled the same way. Returns NULL (the caller keeps
+// the per-tile path) for windows, YUV or an atlas over 4096 texels.
+// *b: the base tile's layout; *n: the entries.
+static float tile_scale(u32 shift)
+{
+    // Tile coordinate per unit before the shift: shift 1..10 divides, 11..15 multiplies by 2^(16 - shift).
+    return shift == 0 ? 1.0f : shift <= 10 ? 1.0f / (float)(1 << shift) : (float)(1 << (16 - shift));
+}
+
+static IDirect3DTexture9 *get_mip_texture(Xenos *x, u32 tile, u32 levels, int detail, TexBinding *b, u32 *n)
+{
+    const H64RdpState *st = x->st;
+    int tlut = (st->rasterFlags & RS_TLUT) != 0, tlutType = (st->rasterFlags & RS_TLUT_TYPE) != 0;
+    u32 rf = (st->rasterFlags & (RS_TLUT | RS_TLUT_TYPE)) | (detail ? 0x80000000u : 0u), i, lv, count;
+    const H64RdpTile *t0 = &st->tiles[tile & 7];
+    TexBinding lb[8];
+    u64 key = 0x84222325CBF29CE4ull;
+    std::map<u64, MipEntry>::iterator it;
+    IDirect3DTexture9 *tex = NULL;
+    count = levels + (detail ? 1 : 0);
+    if (count > 8) count = 8;
+    if (count < 2) return NULL;
+    if (x->mipMemo.gen == x->tmemGen && x->mipMemo.tile == (tile & 7) && x->mipMemo.levels == count && x->mipMemo.rf == rf)
+    {
+        if (!x->mipMemo.tex) return NULL;
+        *b = x->mipMemo.b;
+        *n = x->mipMemo.n;
+        return x->mipMemo.tex;
+    }
+    x->mipMemo.gen = x->tmemGen;
+    x->mipMemo.tile = tile & 7;
+    x->mipMemo.levels = count;
+    x->mipMemo.rf = rf;
+    x->mipMemo.tex = NULL;
+    for (lv = 0; lv < count; lv++)
+    {
+        const H64RdpTile *t = &st->tiles[(tile + lv) & 7];
+        tile_layout(t, &lb[lv], 0, x->sys->options.gfxMaskToTile, tlut);
+        if (lb[lv].ox || lb[lv].oy || t->fmt == 1 || lb[lv].w > 1024 || lb[lv].h > 1024)
+        {
+            if (x->mipRejectLogs < 8)
+            {
+                x->mipRejectLogs++;
+                H64_INFO("[xenos] mip chain not used: tile %u entry %u of %u: fmt %u %ux%u window %d,%d", tile & 7, lv, count,
+                         t->fmt, lb[lv].w, lb[lv].h, lb[lv].ox, lb[lv].oy);
+            }
+            return NULL;
+        }
+    }
+    // Key: every entry's descriptor, the palette and detail modes and TMEM (4 KB:
+    // the memo above keeps it to once per TMEM change).
+    for (lv = 0; lv < count; lv++)
+    {
+        const H64RdpTile *t = &st->tiles[(tile + lv) & 7];
+        u32 k[6];
+        k[0] = t->offset | t->stride << 16;
+        k[1] = (u32)t->fmt | (u32)t->size << 8 | (u32)t->palette << 16;
+        k[2] = (u32)t->maskS | (u32)t->maskT << 8 | (u32)t->flags << 16;
+        k[3] = lb[lv].w | lb[lv].h << 16;
+        k[4] = t->slo | t->tlo << 16;
+        k[5] = (u32)t->shiftS | (u32)t->shiftT << 8;
+        key = fnv64(key, (const u8 *)k, sizeof(k));
+    }
+    key = fnv64(key, (const u8 *)&rf, sizeof(rf));
+    {
+        // Only the TMEM rows the entries decode (+ the palette): all 4 KB at
+        // every TMEM change cost DK64 ~2 ms a frame (it loads textures all the time).
+        u32 span = tlut ? 2048 : 4096;
+        for (lv = 0; lv < count; lv++)
+        {
+            const H64RdpTile *t = &st->tiles[(tile + lv) & 7];
+            u32 rowBytes = t->stride ? t->stride : 8;
+            u32 rows = t->maskT && lb[lv].h >= (1u << t->maskT) ? (1u << t->maskT) : lb[lv].h;
+            u32 nb = rows * rowBytes, off = t->offset & (span - 1), first;
+            if (nb > span) nb = span;
+            first = off + nb > span ? span - off : nb;
+            key = mem_hash(key, st->tmem + off, first);
+            if (first < nb) key = mem_hash(key, st->tmem, nb - first);
+            if (t->size == 3 && t->fmt == 0)
+                key = mem_hash(key, st->tmem + ((off | 0x800) & 0xFFF), first > 2048 ? 2048 : first);   // 32-bit: the other halves
+        }
+        if (tlut) key = mem_hash(key, st->tmem + 0x800, t0->size == 0 ? 2048 : 2048);
+    }
+    it = x->mips.find(key);
+    if (it != x->mips.end() && x->debug != 12)
+        x->mipMemo.e = it->second;
+    else
+    {
+        MipEntry e;
+        u32 aw = 0, ah = 0, y, xx;
+        float fs0 = tile_scale(t0->shiftS), ft0 = tile_scale(t0->shiftT);
+        u64 d0 = h64_prof_now(x->sys);
+        D3DLOCKED_RECT lr;
+        if (x->mips.size() >= 256 || x->mipBytes > 16u << 20) retire_all_textures(x);
+        memset(&e, 0, sizeof(e));
+        for (lv = 0; lv < count; lv++)
+        {
+            const H64RdpTile *t = &st->tiles[(tile + lv) & 7];
+            float as = tile_scale(t->shiftS) / fs0, at = tile_scale(t->shiftT) / ft0;
+            e.ea[lv * 4] = (float)aw;
+            e.ea[lv * 4 + 1] = (float)lb[lv].w;
+            e.ea[lv * 4 + 2] = (float)lb[lv].h;
+            e.ea[lv * 4 + 3] = (float)((lb[lv].clampS ? 1 : lb[lv].mirrorS ? 2 : 0) + 4 * (lb[lv].clampT ? 1 : lb[lv].mirrorT ? 2 : 0));
+            e.eb[lv * 4] = as;
+            e.eb[lv * 4 + 1] = at;
+            e.eb[lv * 4 + 2] = (float)t0->slo / 4.0f * as - (float)t->slo / 4.0f;
+            e.eb[lv * 4 + 3] = (float)t0->tlo / 4.0f * at - (float)t->tlo / 4.0f;
+            aw += lb[lv].w;
+            if (lb[lv].h > ah) ah = lb[lv].h;
+        }
+        for (; lv < 8; lv++)
+            for (i = 0; i < 4; i++)
+            {
+                e.ea[lv * 4 + i] = e.ea[(count - 1) * 4 + i];
+                e.eb[lv * 4 + i] = e.eb[(count - 1) * 4 + i];
+            }
+        e.raw[0] = 1.0f / fs0;
+        e.raw[1] = 1.0f / ft0;
+        if (aw > 4096 || ah > 4096) return NULL;
+        if (FAILED(x->dev->CreateTexture(aw, ah, 1, 0, D3DFMT_LIN_A8R8G8B8, D3DPOOL_DEFAULT, &tex, NULL)) || !tex)
+        {
+            if (!x->mipWarned) { x->mipWarned = 1; H64_WARN("[xenos] mip chain atlas %ux%u: CreateTexture failed", aw, ah); }
+            return NULL;
+        }
+        if (x->decodeBuf.size() < aw * ah) x->decodeBuf.resize(aw * ah);
+        memset(&x->decodeBuf[0], 0, aw * ah * 4);
+        for (lv = 0; lv < count; lv++)
+        {
+            const H64RdpTile *t = &st->tiles[(tile + lv) & 7];
+            u32 w = lb[lv].w, h = lb[lv].h, ox = (u32)e.ea[lv * 4];
+            for (y = 0; y < h; y++)
+            {
+                u32 *row = &x->decodeBuf[y * aw + ox];
+                s32 ty = mask_coord(t->maskT, (t->flags & TILE_MIRROR_T) != 0, (s32)y);
+                if (h64_rdp_fetch_row_argb(st, t, 0, (u32)ty, w, tlut, row)) continue;
+                for (xx = 0; xx < w; xx++)
+                {
+                    H64RdpTexel tx;
+                    s32 sx = mask_coord(t->maskS, (t->flags & TILE_MIRROR_S) != 0, (s32)xx);
+                    h64_rdp_fetch_texel(st, t, (u32)sx, (u32)ty, tlut, tlutType, &tx);
+                    if (t->fmt == 2 && !tlut) tx.c[3] = tx.c[0];
+                    row[xx] = ((u32)(tx.c[3] & 0xFF) << 24) | ((u32)(tx.c[0] & 0xFF) << 16) |
+                              ((u32)(tx.c[1] & 0xFF) << 8) | (u32)(tx.c[2] & 0xFF);
+                }
+            }
+        }
+        if (SUCCEEDED(tex->LockRect(0, &lr, NULL, 0)))
+        {
+            for (y = 0; y < ah; y++) memcpy((u8 *)lr.pBits + y * lr.Pitch, &x->decodeBuf[y * aw], aw * 4);
+            tex->UnlockRect(0);
+        }
+        e.tex = tex;
+        e.bytes = aw * ah * 4;
+        e.aw = aw;
+        e.ah = ah;
+        if (!x->mips.size())
+            H64_INFO("[xenos] mip chain: %u entries from tile %u%s, atlas %ux%u", count, tile & 7, detail ? " (detail)" : "", aw, ah);
+        x->mips[key] = e;
+        x->mipMemo.e = e;
+        x->mipBytes += e.bytes;
+        x->stats.tDecode += h64_prof_now(x->sys) - d0;
+        x->stats.textureUploads++;
+    }
+    *b = lb[0];
+    *n = count;
+    x->mipMemo.tex = x->mipMemo.e.tex;
+    x->mipMemo.b = lb[0];
+    x->mipMemo.n = count;
+    return x->mipMemo.tex;
 }
 
 // The tile texel 1 is sampled from: tile + 1, or with texture LOD on
@@ -1419,13 +1929,18 @@ static float tex_coord(float s, u32 shift, s32 lo, u32 size)
     return (v + 0.5f) / (float)size;
 }
 
-// tex_coord(s, shift, lo, size) = s * A + B.
-static void tc_affine(u32 shift, s32 lo, u32 size, float *a, float *b)
+// tex_coord(s, shift, lo, size) = s * A + B. pointFloor: the RDP point-samples
+// texel floor(s) (ParaLLEl: s >> 5) where the GPU takes floor(u * size): no
+// half texel then (it made floor(s + 0.5): every texel edge of a point-sampled
+// triangle half a texel off, render test tri_persp_point), only 1/64 texel so
+// that an s exactly on a texel edge (s10.5 steps are 1/32) is not lost to rounding.
+// Bilinear keeps the half texel: the GPU samples at u * size - 0.5 = s.
+static void tc_affine(u32 shift, s32 lo, u32 size, int pointFloor, float *a, float *b)
 {
     float scale = shift > 10 ? (float)(1 << (16 - shift)) : shift ? 1.0f / (float)(1 << shift) : 1.0f;
     float sz = (float)(size ? size : 1);
     *a = scale / 32.0f / sz;
-    *b = (0.5f - (float)lo / 4.0f) / sz;
+    *b = ((pointFloor ? 1.0f / 64.0f : 0.5f) - (float)lo / 4.0f) / sz;
 }
 
 // ---------------------------------------------------------------- framebuffers
@@ -2044,6 +2559,27 @@ static void select_framebuffer(Xenos *x)
     s->bytes = s->fmt == FB_RGBA8888 ? 4 : (s->fmt == FB_RGBA5551 || s->fmt == FB_IA88) ? 2 : 1;
     s->lastUse = ++x->useCounter;
     x->curSlot = best;
+    // Profile gfxFrameReuse (StarCraft 64): the frames of its other screen
+    // size lie in this image's memory. Their slots are dropped: nothing of
+    // them is there any more, and they were shown by the VI (the mission's
+    // first frame starts one line before the origin, which is the first menu
+    // frame's address: the menus' last frame, black, every other picture),
+    // found by texture loads and written into save states.
+    if (x->sys->options.gfxFrameReuse)
+    {
+        u32 lo = s->addr, hi = s->addr + s->width * s->height * s->bytes;
+        for (i = 0; i < FB_SLOTS; i++)
+        {
+            FbSlot *o = &x->fb[i];
+            if ((int)i == best || (!o->valid && !o->gpuDirty)) continue;
+            if (o->addr < hi && lo < o->addr + o->width * o->height * o->bytes)
+            {
+                o->valid = 0;
+                o->gpuDirty = 0;
+                o->showFront = 0;
+            }
+        }
+    }
 }
 
 // Writes a GPU frame back into RDRAM (scaled to the N64 size, in the colour
@@ -2528,6 +3064,113 @@ static void set_blend(Xenos *x, int lastCycle)
         x->dev->SetRenderState(D3DRS_ALPHABLENDENABLE, FALSE);
 }
 
+// Profile gfxRdramCopy: Resident Evil 2 copies its background's depth into
+// the depth image with copy-mode rectangles (rdram_copy_rect), then draws
+// its characters with the depth test against it. Clearing the EDRAM depth
+// instead put Leon and the zombies in front of the cars. When a primitive
+// tests or updates a depth image the copies wrote, that image is decoded
+// (14-bit floating-point z, as the RDP's z_decompress, into the 0..1 range
+// the vertices use: z / 32767 with z the 15-bit screen depth) and written
+// into the EDRAM depth by a quad whose shader outputs DEPTH.
+static void depth_from_ram(Xenos *x, int hasDepth)
+{
+    static float s_zTable[16384];
+    static int s_zTableInit = 0;
+    const H64RdpState *st = x->st;
+    u32 addr = st->depthAddr & 0xFFFFFF, wdt = st->colorWidth, h, bytes, y, xx, lo, hi;
+    const u8 *mem;
+    IDirect3DTexture9 *tex;
+    D3DLOCKED_RECT lr;
+    XVtx q[4];
+    float c[4];
+    int i;
+    if (!hasDepth || !(st->depthBlendFlags & (DB_DEPTH_TEST | DB_DEPTH_UPDATE)) || x->debug == 10) return;
+    if (x->zCopyHi <= x->zCopyLo || !x->psDepthUp || addr == x->edramDepthAddr) return;
+    if (wdt == 0 || wdt > 640) return;
+    h = fb_height(x, wdt);
+    if (h > 480) h = 480;
+    bytes = wdt * h * 2;
+    if (x->zCopyLo >= addr + bytes || x->zCopyHi <= addr || !x->ramShadow) return;   // the copies wrote elsewhere
+    lo = x->zCopyLo;
+    hi = x->zCopyHi;
+    x->zCopyLo = x->zCopyHi = 0;
+    if (!s_zTableInit)
+    {
+        for (i = 0; i < 16384; i++)
+        {
+            s32 e = i >> 11, m = i & 0x7FF, sh = 6 - e > 0 ? 6 - e : 0;
+            s32 z18 = (m << sh) + (0x40000 - (0x40000 >> e));
+            float d = (float)z18 / (8.0f * 32767.0f);
+            s_zTable[i] = d > 1.0f ? 1.0f : d;
+        }
+        s_zTableInit = 1;
+    }
+    for (i = 0; i < 2; i++)
+        if (!x->zUp[i] && FAILED(x->dev->CreateTexture(640, 480, 1, 0, D3DFMT_LIN_R32F, D3DPOOL_DEFAULT, &x->zUp[i], NULL)))
+        {
+            x->zUp[i] = NULL;
+            return;
+        }
+    tex = x->zUp[x->zUpNext];
+    x->zUpNext ^= 1;
+    // The copies may have run in an earlier job, whose snapshot this job's
+    // does not include (a job's snapshot holds only its texture loads): what
+    // they wrote comes from the shadow, the rest from memory.
+    mem = st->loadRam ? (const u8 *)st->loadRam : x->sys->rdram;
+    flush_batch(x);
+    tex->BlockUntilNotBusy();
+    if (FAILED(tex->LockRect(0, &lr, NULL, 0))) return;
+    for (y = 0; y < h; y++)
+    {
+        float *row = (float *)((u8 *)lr.pBits + y * lr.Pitch);
+        u32 a = addr + y * wdt * 2;
+        if (a + wdt * 2 > H64_RDRAM_SIZE) { for (xx = 0; xx < wdt; xx++) row[xx] = 1.0f; continue; }
+        for (xx = 0; xx < wdt; xx++)
+        {
+            u32 b = a + xx * 2;
+            row[xx] = s_zTable[h64_load_be16((b >= lo && b < hi ? x->ramShadow : mem) + b) >> 2];
+        }
+    }
+    tex->UnlockRect(0);
+    // The image's wdt x h pixels over the whole N64 target (the viewport
+    // scales it to rtW x rtH, as draw_fullscreen).
+    c[0] = 2.0f / RT_WIDTH; c[1] = -2.0f / RT_HEIGHT; c[2] = 0; c[3] = 0;
+    for (i = 0; i < 4; i++)
+    {
+        q[i].x = (i & 1) ? (float)RT_WIDTH : 0.0f;
+        q[i].y = (i & 2) ? (float)RT_HEIGHT : 0.0f;
+        q[i].z = 0;
+        q[i].w = 1;
+        q[i].col[0] = q[i].col[1] = q[i].col[2] = q[i].col[3] = 0.0f;
+        q[i].u0 = (i & 1) ? (float)wdt / 640.0f : 0.0f;
+        q[i].v0 = (i & 2) ? (float)h / 480.0f : 0.0f;
+        q[i].u1 = q[i].v1 = 0;
+    }
+    x->dev->SetVertexShaderConstantF(0, c, 1);
+    x->dev->SetPixelShader(x->psDepthUp);
+    x->dev->SetTexture(0, tex);
+    x->dev->SetSamplerState(0, D3DSAMP_ADDRESSU, D3DTADDRESS_CLAMP);
+    x->dev->SetSamplerState(0, D3DSAMP_ADDRESSV, D3DTADDRESS_CLAMP);
+    x->dev->SetSamplerState(0, D3DSAMP_MINFILTER, D3DTEXF_POINT);
+    x->dev->SetSamplerState(0, D3DSAMP_MAGFILTER, D3DTEXF_POINT);
+    // xenosdebug=24 (diagnosis): the depth written is also shown, red = depth, green = depth * 16 (fraction).
+    x->dev->SetRenderState(D3DRS_COLORWRITEENABLE, x->debug == 24 ? D3DCOLORWRITEENABLE_ALL : 0);
+    x->dev->SetRenderState(D3DRS_ZENABLE, TRUE);
+    x->dev->SetRenderState(D3DRS_ZFUNC, D3DCMP_ALWAYS);
+    x->dev->SetRenderState(D3DRS_ZWRITEENABLE, TRUE);
+    x->dev->SetRenderState(D3DRS_DEPTHBIAS, 0);
+    x->dev->SetRenderState(D3DRS_SLOPESCALEDEPTHBIAS, 0);
+    x->dev->SetRenderState(D3DRS_ALPHABLENDENABLE, FALSE);
+    x->dev->SetRenderState(D3DRS_ALPHATESTENABLE, FALSE);
+    x->dev->SetRenderState(D3DRS_SCISSORTESTENABLE, FALSE);
+    x->dev->SetRenderState(D3DRS_CULLMODE, D3DCULL_NONE);
+    x->dev->DrawPrimitiveUP(D3DPT_TRIANGLESTRIP, 2, q, sizeof(XVtx));
+    x->dev->SetRenderState(D3DRS_COLORWRITEENABLE, D3DCOLORWRITEENABLE_ALL);
+    x->dev->SetTexture(0, x->dummy);   // never left on a texture the next lock writes
+    x->edramDepthAddr = addr;
+    x->stats.zUploads++;
+}
+
 static void set_depth(Xenos *x, int hasDepth)
 {
     const H64RdpState *st = x->st;
@@ -2625,10 +3268,13 @@ static void log_mode(Xenos *x, int hasDepth, u32 tile)
              v[1], v[0], v[2], v[3], st->zMode, hasDepth, tile, v[5], v[6], v[7], st->primColor, st->envColor, st->primLodFrac);
 }
 
+static void depth_from_ram(Xenos *x, int hasDepth);
+
 static void setup_combined(Xenos *x, int hasDepth, TexBinding *tb0, TexBinding *tb1, u32 tile, int zOut)
 {
     // xenosdebug=20: the same for drawing into 8-bit colour images only.
     if (x->debug == 4 || (x->debug == 20 && x->st->colorFmt == FB_I8)) log_mode(x, hasDepth, tile);
+    depth_from_ram(x, hasDepth);   // before any state of this draw is set: it draws a quad of its own
     const H64RdpState *st = x->st;
     int two = (st->rasterFlags & RS_MULTI_CYCLE) != 0;
     u32 flags = two ? KEY_TWO_CYCLE : 0;
@@ -2637,11 +3283,50 @@ static void setup_combined(Xenos *x, int hasDepth, TexBinding *tb0, TexBinding *
     IDirect3DPixelShader9 *ps;
     if (two && b0[0] == 3 && b0[1] == 2 && b0[2] == 0 && b0[3] == 0) flags |= KEY_FOG;
     if (!two && b0[0] == 3 && b0[1] == 2 && b0[2] == 0 && b0[3] == 0) flags |= KEY_FOG;
+    // Two cycles, the first blender cycle fog * combined alpha + in * (1 - A)
+    // (the second passing it on): ISS 64 lightens its pitch so (render test
+    // iss64: the grass 15-17 % too dark). Not in one cycle, where the blender
+    // without force blend gives the fog colour itself.
+    if (two && b0[0] == 3 && b0[1] == 0 && b0[2] == 0 && b0[3] == 0) flags |= KEY_FOGC;
     if (zOut && hasDepth && (st->depthBlendFlags & (DB_DEPTH_TEST | DB_DEPTH_UPDATE))) flags |= KEY_DEPTH;
     if (x->texFilter == 0 && (st->rasterFlags & RS_SAMPLE_QUAD) && !(st->rasterFlags & RS_COPY)) flags |= KEY_3POINT;
     if (x->sys->options.gfxAlphaDither && (st->rasterFlags & (RS_ALPHA_TEST | RS_ALPHA_TEST_DITHER)) == (RS_ALPHA_TEST | RS_ALPHA_TEST_DITHER))
         flags |= KEY_ADITHER;
-    ps = combiner_shader(x, flags);
+    // Texture LOD with a mip chain the GPU can sample (get_mip_texture);
+    // detail and sharpen modes keep the per-tile path.
+    IDirect3DTexture9 *mipTex = NULL;
+    TexBinding mipB;
+    u32 mipN = 0;
+    int lodMode = (st->rasterFlags & RS_DETAIL_LOD) ? 1 : (st->rasterFlags & RS_SHARPEN_LOD) ? 2 : 0;
+    if ((st->rasterFlags & RS_TEX_LOD) && !(st->rasterFlags & RS_COPY) && x->curLevels > 1 &&
+        !x->hdOn && x->debug != 21)   // xenosdebug=21: no mip-mapping (diagnosis)
+        mipTex = get_mip_texture(x, tile, x->curLevels, lodMode == 1, &mipB, &mipN);
+    ps = NULL;
+    x->alphaCvg = (st->rasterFlags & (RS_ALPHA_CVG_SELECT | RS_CVG_TIMES_ALPHA)) == RS_ALPHA_CVG_SELECT;
+    // Profile gfxScreenBlend (Mario Tennis's ball glow): the second cycle
+    // computes (1 - T) * COMBINED + T (alpha: COMBINED) where T, its TEXEL0
+    // (texel 1), is the frame behind the pixel, loaded from the colour image
+    // itself. That is src * (1 - dest) + dest for the GPU's blender: no copy
+    // back of the frame, no texture of it (copy-backs are off for the game:
+    // the load read stale memory, a green trail).
+    x->screenBlend = x->forceScreen;
+    if (!x->screenBlend && x->sys->options.gfxScreenBlend && two && !x->alphaCvg && !mipTex && x->frameTmem >= 0)
+    {
+        const H64RdpCombiner *c1 = &st->combiner[1];
+        if (c1->rgbMulAdd == 6 && c1->rgbMulSub == 1 && c1->rgbMul == 0 && c1->rgbAdd == 1 &&
+            c1->aMulAdd == c1->aMulSub && c1->aAdd == 0 && st->tiles[tile1_of(x, tile)].offset == (u32)x->frameTmem)
+            x->screenBlend = 1;
+    }
+    if (mipTex)
+    {
+        ps = combiner_shader(x, flags | KEY_LOD |
+                             ((st->rasterFlags & RS_SAMPLE_QUAD) && x->texFilter == 1 ? KEY_LODLIN : 0));
+        if (!ps) mipTex = NULL;   // its shader did not compile (logged): drawn without LOD
+    }
+    if (!ps) ps = combiner_shader(x, flags);
+    // Point sampling as the game asked for it (the user's "nearest" over a
+    // filtered texture keeps rounding: closer to the filtered picture).
+    x->pointFloor = !mipTex && !(st->rasterFlags & (RS_SAMPLE_QUAD | RS_COPY)) && !(flags & KEY_3POINT);
     x->dev->SetPixelShader(ps ? ps : x->psFallback);
     set_color_const(x, 0, st->primColor);
     set_color_const(x, 1, st->envColor);
@@ -2663,6 +3348,41 @@ static void setup_combined(Xenos *x, int hasDepth, TexBinding *tb0, TexBinding *
         // dummy (white) texture on both units: if that happened for unit 1,
         // unit 0 must be bound again (OoT's title logo: one white strip for a frame).
         u32 retires = x->retires;
+        if (mipTex)
+        {
+            // Both units: the chain's atlas, point sampled and clamped: the
+            // shader addresses (wrap, mirror, clamp) and filters each level itself.
+            u32 u;
+            const MipEntry *me = &x->mipMemo.e;
+            float sz[4], lc[4], at[4], lc2[4];
+            sz[0] = (float)mipB.w; sz[1] = (float)mipB.h; sz[2] = 1.0f / sz[0]; sz[3] = 1.0f / sz[1];
+            lc[0] = (float)(x->curLevels - 1);   // the last mip level (the triangle's level count - 1)
+            lc[1] = !(st->rasterFlags & RS_SAMPLE_QUAD) || x->texFilter == 2 ? 0.0f : x->texFilter == 0 ? 2.0f : 1.0f;
+            lc[2] = 0.0f;
+            lc[3] = (float)st->primMinLevel / 32.0f;   // in texels, as h64_rdp_compute_lod's minLod
+            at[0] = (float)me->aw; at[1] = (float)me->ah; at[2] = me->raw[0]; at[3] = me->raw[1];
+            lc2[0] = (float)lodMode; lc2[1] = lc2[2] = lc2[3] = 0.0f;
+            for (u = 0; u < 2; u++)
+            {
+                x->dev->SetTexture(u, mipTex);
+                x->dev->SetSamplerState(u, D3DSAMP_ADDRESSU, D3DTADDRESS_CLAMP);
+                x->dev->SetSamplerState(u, D3DSAMP_ADDRESSV, D3DTADDRESS_CLAMP);
+                x->dev->SetSamplerState(u, D3DSAMP_MINFILTER, D3DTEXF_POINT);
+                x->dev->SetSamplerState(u, D3DSAMP_MAGFILTER, D3DTEXF_POINT);
+                x->dev->SetSamplerState(u, D3DSAMP_MIPFILTER, D3DTEXF_NONE);
+                x->dev->SetPixelShaderConstantF(8 + u, sz, 1);
+            }
+            x->dev->SetPixelShaderConstantF(10, lc, 1);
+            x->dev->SetPixelShaderConstantF(11, me->ea, 8);   // c11..c18: each entry's place, size and addressing
+            x->dev->SetPixelShaderConstantF(19, me->eb, 8);   // c19..c26: each entry's coordinate transform
+            x->dev->SetPixelShaderConstantF(27, at, 1);
+            x->dev->SetPixelShaderConstantF(28, lc2, 1);
+            *tb0 = mipB;
+            *tb1 = mipB;
+            x->stats.mipDraws++;
+        }
+        else
+        {
         bind_texture(x, 0, tile, tb0);
         if (x->usesT1)
             bind_texture(x, 1, tile1_of(x, tile), tb1);
@@ -2674,8 +3394,16 @@ static void setup_combined(Xenos *x, int hasDepth, TexBinding *tb0, TexBinding *
             x->dev->SetTexture(1, x->dummy);
         }
         if (x->retires != retires) bind_texture(x, 0, tile, tb0);
+        }
     }
     set_blend(x, two ? 1 : 0);
+    if (x->screenBlend)
+    {
+        x->dev->SetRenderState(D3DRS_ALPHABLENDENABLE, TRUE);
+        x->dev->SetRenderState(D3DRS_SRCBLEND, D3DBLEND_INVDESTCOLOR);
+        x->dev->SetRenderState(D3DRS_DESTBLEND, D3DBLEND_ONE);
+        x->screenBlend = 0;   // the next combiner_shader decides again
+    }
     set_depth(x, hasDepth);
     set_alpha_test(x);
     set_scissor(x, x->rtW / fbw, x->rtH / fbh);
@@ -2761,8 +3489,14 @@ static void xenos_triangle(void *user, const H64RenderVertex *a, const H64Render
     const H64RdpTile *t0 = &st->tiles[tile & 7], *t1 = &st->tiles[tile1_of(x, tile)];
     XVtx *q;
     int i, persp = (st->rasterFlags & RS_PERSPECTIVE) != 0, wsFull;
-    if (skip_zimage(x)) return;
-    if (x->sys->options.gfxSoft8bit && st->colorFmt == FB_I8)
+    // Profile gfxSoftSprites: the small 16-bit images are drawn in software
+    // (xenos_rdp), triangles too. Not the triangles into the depth image's
+    // memory: Mario Tennis draws big ones there in some shots (up to 90000
+    // pixels a frame, 100 ms in software) that nothing reads.
+    int sprite = x->sys->options.gfxSoftSprites && !skip_zimage(x) &&
+                 st->colorFmt == FB_RGBA5551 && st->colorWidth && st->colorWidth <= 64;
+    if (skip_zimage(x) && !sprite) return;
+    if ((x->sys->options.gfxSoft8bit && st->colorFmt == FB_I8) || sprite)
     {
         // Profile gfxSoft8bit: an HLE triangle into an 8-bit colour image goes
         // to the software RDP like the rectangles and fills (xenos_rdp), so the
@@ -2773,7 +3507,6 @@ static void xenos_triangle(void *user, const H64RenderVertex *a, const H64Render
         xenos_rdp(user, w, n);
         return;
     }
-    (void)levels;
     if (st->rasterFlags & (RS_FILL | RS_COPY)) return;
     if (!st->usePrimDepth)
         for (i = 0; i < 3; i++)
@@ -2800,23 +3533,33 @@ static void xenos_triangle(void *user, const H64RenderVertex *a, const H64Render
             if (vz > x->dzMax) x->dzMax = vz;
         }
     }
-    if (x->stateDirty || flags != x->batchFlags || tile != x->batchTile || x->batchN + 3 > BATCH_VERTICES)
+    if (levels < 1) levels = 1;
+    if (x->stateDirty || flags != x->batchFlags || tile != x->batchTile || levels != x->batchLevels ||
+        x->batchN + 3 > BATCH_VERTICES)
     {
         flush_batch(x);
+        x->curLevels = levels;   // setup_combined: mip chain over `levels` tiles when texture LOD is on
+        x->batchLevels = levels;
         // TMEM as the loads left it (copy backs put off) before a texture is decoded from it.
         if (x->staleCount && (tile_reads_stale(x, tile) || tile_reads_stale(x, tile + 1)))
             resolve_loads(x);
         select_framebuffer(x);
-        setup_combined(x, (flags & H64_TRI_ZBUFFER) != 0, &x->batchTb0, &x->batchTb1, tile, (flags & TRI_ZOUT) != 0);
+        // The RDP tests and updates the depth as the other modes say, with
+        // or without the triangle's own depth: from the primitive's depth
+        // it needs none. Rogue Squadron draws its sky so (update only, no
+        // G_ZBUFFER), which clears the depth each frame; without it the
+        // X-wing was tested against the last frame's depth and lost pieces
+        // (GitHub issue #31).
+        setup_combined(x, (flags & H64_TRI_ZBUFFER) != 0 || st->usePrimDepth, &x->batchTb0, &x->batchTb1, tile, (flags & TRI_ZOUT) != 0);
         x->batchFlags = flags;
         x->batchTile = tile;
         x->stateDirty = 0;
         // tex_coord as s * A + B, once a batch (it took int-to-float
         // conversions and divisions, four times a vertex).
-        tc_affine(t0->shiftS, (s32)t0->slo, x->batchTb0.w, &x->batchA[0], &x->batchB[0]);
-        tc_affine(t0->shiftT, (s32)t0->tlo, x->batchTb0.h, &x->batchA[1], &x->batchB[1]);
-        tc_affine(t1->shiftS, (s32)t1->slo, x->batchTb1.w, &x->batchA[2], &x->batchB[2]);
-        tc_affine(t1->shiftT, (s32)t1->tlo, x->batchTb1.h, &x->batchA[3], &x->batchB[3]);
+        tc_affine(t0->shiftS, (s32)t0->slo, x->batchTb0.w, x->pointFloor, &x->batchA[0], &x->batchB[0]);
+        tc_affine(t0->shiftT, (s32)t0->tlo, x->batchTb0.h, x->pointFloor, &x->batchA[1], &x->batchB[1]);
+        tc_affine(t1->shiftS, (s32)t1->slo, x->batchTb1.w, x->pointFloor, &x->batchA[2], &x->batchB[2]);
+        tc_affine(t1->shiftT, (s32)t1->tlo, x->batchTb1.h, x->pointFloor, &x->batchA[3], &x->batchB[3]);
     }
     v[0] = a; v[1] = b; v[2] = c;
     wsFull = 1;
@@ -2831,29 +3574,72 @@ static void xenos_triangle(void *user, const H64RenderVertex *a, const H64Render
         for (i = 1; i < 3; i++) { if (v[i]->x < lo) lo = v[i]->x; if (v[i]->x > hi) hi = v[i]->x; }
         wsFull = (lo > -0.6f && lo < 0.6f && hi > fbw - 0.6f && hi < fbw + 0.6f) || (flat && ws_wide(hi - lo, fbw));
     }
+    // The RDP evaluates a triangle's attributes at each pixel's top-left
+    // corner, the GPU at its centre: each attribute plane (s/w, t/w, 1/w and
+    // shade, all linear on the screen) is moved half an N64 pixel back, as the
+    // rectangles' texture coordinates are; the edges stay. Without it, a
+    // magnified or 1:1 texture was sampled on its texel boundaries (render
+    // tests, tri_persp_point: every checker edge one pixel off). Not for
+    // slivers (under half a square pixel), whose gradients are meaningless.
+    // Scalars only (in registers): small arrays written then read back cost a
+    // load-hit-store stall each on the in-order Xenon (+0.4 ms a frame on DK64).
+    float k1 = 0.0f, k2 = 0.0f;   // half-pixel shift of a plane = k1 * (A1 - A0) + k2 * (A2 - A0)
+    float dm = 0.0f, ds = 0.0f, dt = 0.0f, dr = 0.0f, dg = 0.0f, db = 0.0f, da = 0.0f;
+    {
+        float x0 = v[0]->x, y0 = v[0]->y;
+        float dx1 = v[1]->x - x0, dy1 = v[1]->y - y0, dx2 = v[2]->x - x0, dy2 = v[2]->y - y0;
+        float det = dx1 * dy2 - dx2 * dy1;
+        if (fabsf(det) > 1.0f)
+        {
+            // dA/dx + dA/dy = ((A1-A0)(dy2-dx2) + (A2-A0)(dx1-dy1)) / det
+            float inv = -0.5f / det;
+            k1 = (dy2 - dx2) * inv;
+            k2 = (dx1 - dy1) * inv;
+            if (flags & H64_TRI_TEXTURE)
+            {
+                float m0 = persp && v[0]->invw > 0 ? v[0]->invw : 1.0f;
+                float m1 = persp && v[1]->invw > 0 ? v[1]->invw : 1.0f;
+                float m2 = persp && v[2]->invw > 0 ? v[2]->invw : 1.0f;
+                float s0 = v[0]->s * m0, t0 = v[0]->t * m0;
+                dm = k1 * (m1 - m0) + k2 * (m2 - m0);
+                ds = k1 * (v[1]->s * m1 - s0) + k2 * (v[2]->s * m2 - s0);
+                dt = k1 * (v[1]->t * m1 - t0) + k2 * (v[2]->t * m2 - t0);
+                if (m0 + dm <= 0.0f || m1 + dm <= 0.0f || m2 + dm <= 0.0f) dm = ds = dt = 0.0f;
+            }
+            if (flags & H64_TRI_SHADE)
+            {
+                dr = k1 * (v[1]->r - v[0]->r) + k2 * (v[2]->r - v[0]->r);
+                dg = k1 * (v[1]->g - v[0]->g) + k2 * (v[2]->g - v[0]->g);
+                db = k1 * (v[1]->b - v[0]->b) + k2 * (v[2]->b - v[0]->b);
+                da = k1 * (v[1]->a - v[0]->a) + k2 * (v[2]->a - v[0]->a);
+            }
+        }
+    }
     q = &x->batch[x->batchN];
     x->batchN += 3;
     for (i = 0; i < 3; i++)
     {
-        float w = persp && v[i]->invw > 0 ? 1.0f / v[i]->invw : 1.0f;
+        float m = persp && v[i]->invw > 0 ? v[i]->invw : 1.0f;
+        float w = 1.0f / (m + dm);   // 1 without perspective (dm is 0 then)
+        float vs = (v[i]->s * m + ds) * w, vt = (v[i]->t * m + dt) * w;
         float z = st->usePrimDepth ? (float)(st->primDepth >> 16) : v[i]->z;
         q[i].x = wsFull ? v[i]->x : ws_x(x, v[i]->x, (float)(st->colorWidth ? st->colorWidth : 320));
         q[i].y = v[i]->y;
         q[i].z = z / 32767.0f;
-        q[i].w = w;
+        q[i].w = persp ? w : 1.0f;
         if (flags & H64_TRI_SHADE)
         {
-            q[i].col[0] = v[i]->r * (1.0f / 255.0f);
-            q[i].col[1] = v[i]->g * (1.0f / 255.0f);
-            q[i].col[2] = v[i]->b * (1.0f / 255.0f);
-            q[i].col[3] = v[i]->a * (1.0f / 255.0f);
+            q[i].col[0] = (v[i]->r + dr) * (1.0f / 255.0f);
+            q[i].col[1] = (v[i]->g + dg) * (1.0f / 255.0f);
+            q[i].col[2] = (v[i]->b + db) * (1.0f / 255.0f);
+            q[i].col[3] = (v[i]->a + da) * (1.0f / 255.0f);
         }
         else
             q[i].col[0] = q[i].col[1] = q[i].col[2] = q[i].col[3] = 0.0f;
-        q[i].u0 = v[i]->s * x->batchA[0] + x->batchB[0];
-        q[i].v0 = v[i]->t * x->batchA[1] + x->batchB[1];
-        q[i].u1 = v[i]->s * x->batchA[2] + x->batchB[2];
-        q[i].v1 = v[i]->t * x->batchA[3] + x->batchB[3];
+        q[i].u0 = vs * x->batchA[0] + x->batchB[0];
+        q[i].v0 = vt * x->batchA[1] + x->batchB[1];
+        q[i].u1 = vs * x->batchA[2] + x->batchB[2];
+        q[i].v1 = vt * x->batchA[3] + x->batchB[3];
     }
     x->stats.triangles++;
 }
@@ -3164,6 +3950,8 @@ static int rdram_copy_rect(Xenos *x, const u32 *w)
     if (x->ramCopyHi <= x->ramCopyLo) { x->ramCopyLo = lo; x->ramCopyHi = hi; }
     else { if (lo < x->ramCopyLo) x->ramCopyLo = lo; if (hi > x->ramCopyHi) x->ramCopyHi = hi; }
     x->ramCopyGen = st->loadRamGen;
+    if (x->zCopyHi <= x->zCopyLo) { x->zCopyLo = lo; x->zCopyHi = hi; }
+    else { if (lo < x->zCopyLo) x->zCopyLo = lo; if (hi > x->zCopyHi) x->zCopyHi = hi; }
     // The depth image was written in memory: what EDRAM holds is stale (its
     // contents are not uploaded: cleared at the next draw with depth).
     if (lo < x->edramDepthAddr + 0x40000 && hi > x->edramDepthAddr) x->edramDepthAddr = 0xFFFFFFFFu;
@@ -3282,6 +4070,8 @@ static void tex_rect(Xenos *x, const u32 *w, int flip)
         int filter = x->texFilter;
         if (x->sys->options.gfxRectPoint && !fbSrc && (dsdx == 1.0f || dsdx == -1.0f) && (dtdy == 1.0f || dtdy == -1.0f))
             x->texFilter = 2;
+        x->curLevels = 1;   // rectangles: no mip chain
+        x->batchLevels = 0; // the next triangle batch sets its state up again
         setup_combined(x, 1, &tb0, &tb1, tile, 0);
         x->texFilter = filter;
         if ((st->rasterFlags & RS_SAMPLE_QUAD) && !flip && !t0->shiftS && !t0->shiftT)
@@ -3335,9 +4125,12 @@ static void tex_rect(Xenos *x, const u32 *w, int flip)
         q[i].v1 = tex_coord(tt, t1->shiftT, t1->tlo, tb1.h);
         if (fbSrc)
         {
-            // Tile texel -> pixel of the source image -> its texture.
-            q[i].u0 = (fbMap[0] + ss / 32.0f - t0->slo / 4.0f) * fbMap[2];
-            q[i].v0 = (fbMap[1] + tt / 32.0f - t0->tlo / 4.0f) * fbMap[3];
+            // Tile texel -> pixel of the source image -> its texture, with the
+            // half texel tex_coord adds (N64 texels at integer coordinates, the
+            // GPU's at their centres): without it the frame came out half a
+            // texel up and left (render tests, rtt_texture: 16 % of pixels).
+            q[i].u0 = (fbMap[0] + ss / 32.0f - t0->slo / 4.0f + 0.5f) * fbMap[2];
+            q[i].v0 = (fbMap[1] + tt / 32.0f - t0->tlo / 4.0f + 0.5f) * fbMap[3];
         }
     }
     if (x->debug == 17 && x->debugLines < 120)
@@ -3378,6 +4171,7 @@ static void xenos_reset(void *user)
         x->fb[i].valid = 0;
         x->fb[i].gpuDirty = 0;   // never copy the old frame back over the loaded RDRAM
     }
+    x->zCopyLo = x->zCopyHi = 0;
     x->curSlot = -1;
     x->edramOwner = -1;
     x->edramDepthAddr = 0xFFFFFFFFu;
@@ -3388,13 +4182,25 @@ static void xenos_reset(void *user)
     x->loadLog.clear();
     memset(x->staleTmem, 0, sizeof(x->staleTmem));
     x->staleCount = 0;
+    x->bgSkip = 0;
     x->stateDirty = 1;
     // A state was loaded: its RDRAM is a real machine's (with the picture on
     // screen since states carry it), shown until the game draws again, at
     // once (a game paused on a still picture draws nothing).
     x->drewFrame = 1;
+    // Profile gfxFrameReuse (StarCraft 64): its states carry no picture (see
+    // h64_xenos_shown_frame_to_rdram) and its frames' memory is not one (8-bit
+    // data): black until the game draws, or for half a second (a state made
+    // on a screen the CPU draws, as at boot: h64_xenos_present_vi).
+    if (x->sys->options.gfxFrameReuse)
+    {
+        x->drewFrame = 0;
+        x->blankPresents = 600 - 30;
+    }
     x->loadHold = 1;
     x->loadOrigin = 0;
+    x->maskValid = 0;
+    x->maskTmem = x->frameTmem = -1;
 }
 
 // Profile gfxSkipZImage (Mario Tennis): ~50 times a frame it draws an effect's
@@ -3413,6 +4219,242 @@ static int skip_zimage(const Xenos *x)
     return x->sys->options.gfxSkipZImage && (st->colorAddr & 0xFFFFFF) == (st->depthAddr & 0xFFFFFF);
 }
 
+// Profile gfxScreenBlend (Mario Tennis's ball glow): ~45 times a frame the
+// game draws a glow sprite (a scaled CI texture) into the depth image's memory
+// (the mask), loads the mask and the frame behind the glow, and draws
+// (1 - frame) * mask * prim alpha + frame there (setup_combined). Drawn by the
+// GPU, each mask switched colour images (two resolves and restores of the
+// 960x720 target: ~60 ms a frame); in software up to 45000 pixels a frame
+// (~100 ms on the console). Instead the mask rectangle is kept with its state
+// (mask_record) and, at the glow, drawn by the GPU straight into the frame,
+// moved to the glow's place, prim colour times the glow's prim alpha, the
+// glow's alpha compare, blended src * (1 - dest) + dest. The mask's combiner
+// is TEXEL0 * PRIM there, which makes that product right.
+static void mask_record(Xenos *x, const u32 *w)
+{
+    if (!x->maskSt) x->maskSt = new H64RdpState;
+    *x->maskSt = *x->st;
+    memcpy(x->maskW, w, sizeof(x->maskW));
+    x->maskComb = x->combineRaw;
+    x->maskValid = 1;
+}
+
+static void tex_rect(Xenos *x, const u32 *w, int flip);
+
+static int mask_composite(Xenos *x, const u32 *w, u32 op)
+{
+    const H64RdpState *st = x->st;
+    const H64RdpCombiner *c1 = &st->combiner[1];
+    u32 tile = (w[1] >> 24) & 7, cxl = (w[1] >> 12) & 0xFFF, cyl = w[1] & 0xFFF, cxh = (w[0] >> 12) & 0xFFF, cyh = w[0] & 0xFFF;
+    u32 mw[4], pa = st->primColor & 0xFF, prim, k;
+    H64RdpState *m;
+    if (!x->maskValid || op != 0x24 || x->maskTmem < 0 || x->frameTmem < 0 || !(st->rasterFlags & RS_MULTI_CYCLE)) return 0;
+    if (!(c1->rgbMulAdd == 6 && c1->rgbMulSub == 1 && c1->rgbMul == 0 && c1->rgbAdd == 1)) return 0;
+    if (st->tiles[tile].offset != (u32)x->maskTmem || st->tiles[tile1_of(x, tile)].offset != (u32)x->frameTmem) return 0;
+    if (w[2] != 0 || w[3] != 0x04000400u) return 0;   // the mask's pixels one to one from its corner
+    if ((x->maskW[0] >> 24 & 0x3F) != 0x24) return 0;
+    if (!x->maskTmp) x->maskTmp = new H64RdpState;
+    m = x->maskTmp;
+    *m = *x->maskSt;
+    // The frame's image, scissor (cut to the glow's rectangle), alpha compare.
+    m->colorAddr = st->colorAddr;
+    m->colorWidth = st->colorWidth;
+    m->colorFmt = st->colorFmt;
+    m->depthAddr = st->depthAddr;
+    m->loadRam = st->loadRam;
+    m->loadRamGen = st->loadRamGen;
+    m->scissorXlo = st->scissorXlo > cxl ? st->scissorXlo : cxl;
+    m->scissorYlo = st->scissorYlo > cyl ? st->scissorYlo : cyl;
+    m->scissorXhi = st->scissorXhi < cxh ? st->scissorXhi : cxh;
+    m->scissorYhi = st->scissorYhi < cyh ? st->scissorYhi : cyh;
+    m->rasterFlags = (m->rasterFlags & ~(u32)(RS_ALPHA_TEST | RS_ALPHA_TEST_DITHER)) |
+                     (st->rasterFlags & (RS_ALPHA_TEST | RS_ALPHA_TEST_DITHER));
+    m->depthBlendFlags &= ~(u32)(DB_DEPTH_TEST | DB_DEPTH_UPDATE);
+    m->blendColor = st->blendColor;
+    prim = m->primColor & 0xFF;
+    for (k = 8; k < 32; k += 8) prim |= ((((m->primColor >> k) & 0xFF) * pa + 127) / 255) << k;
+    m->primColor = prim;
+    // The mask rectangle moved by the glow's corner (10.2 units).
+    mw[0] = x->maskW[0] + (cxl << 12) + cyl;
+    mw[1] = x->maskW[1] + (cxl << 12) + cyl;
+    mw[2] = x->maskW[2];
+    mw[3] = x->maskW[3];
+    {
+        const H64RdpState *live = x->st;
+        u64 comb = x->combineRaw;
+        flush_batch(x);
+        x->st = m;
+        x->combineRaw = x->maskComb;
+        x->forceScreen = 1;
+        x->stateDirty = 1;
+        x->tmemGen++;   // tile memos: this TMEM, then the live one again
+        tex_rect(x, mw, 0);
+        flush_batch(x);
+        x->st = (H64RdpState *)live;
+        x->combineRaw = comb;
+        x->forceScreen = 0;
+        x->stateDirty = 1;
+        x->tmemGen++;
+    }
+    return 1;
+}
+
+// ---------------------------------------------------------------- whole backgrounds
+// Profile gfxBgWhole (StarCraft 64): an S2DEX background announced by the
+// graphics HLE is drawn as one rectangle with one texture, decoded from the
+// picture in memory (the job's snapshot holds every line its strips load:
+// only the sampled window is decoded), instead of its ~40 strips; the strips'
+// loads and rectangles are then skipped (xenos_rdp, bgSkip). Returns 0 when
+// it is not done here (the strips draw it as before): another format, a
+// picture inside a frame the GPU drew (the strips copy it back), a hi-res pack.
+static int bg_whole(Xenos *x, const H64RenderBg *bg)
+{
+    H64RdpState *st = x->st;
+    const u8 *ram = st->loadRam ? st->loadRam : x->sys->rdram;
+    int ci = bg->fmt == 2 && bg->siz == 1, tlutType = (st->rasterFlags & RS_TLUT_TYPE) != 0;
+    u32 bpp = bg->siz == 1 ? 1 : 2, rowBytes = bg->strideW * bpp, i, y, xx, pal[256], k[6];
+    s32 s0, s1, t0, t1;
+    u64 key;
+    TexEntry e;
+    TexBinding tb;
+    H64RdpTile saved, *tl;
+    u32 w[4];
+    std::map<u64, TexEntry>::iterator it;
+    if (x->debug == 22) return 0;   // xenosdebug=22: strips as before (A/B)
+    if (!(ci && (st->rasterFlags & RS_TLUT)) && !(bg->fmt == 0 && bg->siz == 2)) return 0;
+    if (!bg->imageW || !bg->imageH || bg->imageW > 1024 || bg->imageH > 1024 || bg->strideW < bg->imageW) return 0;
+    if (bg->frameX < 0 || bg->frameY < 0 || bg->frameW <= 0 || bg->frameH <= 0 || bg->frameX + bg->frameW > 4095 ||
+        bg->frameY + bg->frameH > 4095 || bg->imageX < 0 || bg->imageY < 0 || bg->imageX > 32767 || bg->imageY > 32767 ||
+        bg->scaleW <= 0 || bg->scaleH <= 0 || bg->scaleW > 32767 || bg->scaleH > 32767)
+        return 0;
+    if (x->hdFile && x->hdOn) return 0;   // hi-res packs know the strips' textures
+    if (bg->addr + rowBytes * bg->imageH > H64_RDRAM_SIZE) return 0;
+    for (i = 0; i < FB_SLOTS; i++)
+    {
+        const FbSlot *fs = &x->fb[i];
+        if (fs->valid && fs->gpuDirty && bg->addr < fs->addr + fs->width * fs->height * fs->bytes &&
+            fs->addr < bg->addr + rowBytes * bg->imageH)
+            return 0;
+    }
+    // The texels sampled (10.2 pixels * 5.10 texels a pixel / 128 = 10.5), and
+    // one more for the bilinear filter, within the picture.
+    s0 = bg->imageX >> 5;
+    t0 = bg->imageY >> 5;
+    s1 = ((bg->imageX + (s32)(((s64)bg->frameW * bg->scaleW) / 128)) >> 5) + 1;
+    t1 = ((bg->imageY + (s32)(((s64)bg->frameH * bg->scaleH) / 128)) >> 5) + 1;
+    if (s1 > (s32)bg->imageW - 1) s1 = (s32)bg->imageW - 1;
+    if (t1 > (s32)bg->imageH - 1) t1 = (s32)bg->imageH - 1;
+    if (s0 > s1 || t0 > t1) return 0;
+    memset(&tb, 0, sizeof(tb));
+    tb.w = (u32)(s1 - s0 + 1);
+    tb.h = (u32)(t1 - t0 + 1);
+    tb.ox = s0;
+    tb.oy = t0;
+    tb.clampS = tb.clampT = 1;
+    // Key: the window's bytes, the palette, the layout.
+    k[0] = 0xB6000000u | bg->fmt | bg->siz << 8 | (u32)tlutType << 16;
+    k[1] = bg->addr; k[2] = bg->strideW; k[3] = tb.w; k[4] = tb.h; k[5] = (u32)s0 << 16 | (u32)t0;
+    key = fnv64(0xCBF29CE484222325ull, (const u8 *)k, sizeof(k));
+    for (y = 0; y < tb.h; y++)
+        key = mem_hash(key, ram + bg->addr + ((u32)t0 + y) * rowBytes + (u32)s0 * bpp, tb.w * bpp);
+    if (ci)
+    {
+        h64_rdp_tlut_argb(st, tlutType, pal);
+        key = mem_hash(key, (const u8 *)pal, sizeof(pal));
+    }
+    it = x->textures.find(key);
+    if (it != x->textures.end())
+    {
+        e = it->second;
+        if (e.chunk >= 0) x->chunkUse[e.chunk] = x->presentCount;
+    }
+    else
+    {
+        u64 d0 = h64_prof_now(x->sys);
+        u32 count = tb.w * tb.h;
+        if (x->textures.size() >= MAX_TEXTURES || x->textureBytes + count * 4 > MAX_TEXTURE_BYTES)
+        {
+            retire_all_textures(x);
+            x->stats.retires++;
+        }
+        if (x->decodeBuf.size() < count) x->decodeBuf.resize(count);
+        for (y = 0; y < tb.h; y++)
+        {
+            const u8 *src = ram + bg->addr + ((u32)t0 + y) * rowBytes + (u32)s0 * bpp;
+            u32 *d = &x->decodeBuf[y * tb.w];
+            if (ci)
+                for (xx = 0; xx < tb.w; xx++) d[xx] = pal[src[xx]];
+            else
+                for (xx = 0; xx < tb.w; xx++)
+                {
+                    u32 v = (u32)src[xx * 2] << 8 | src[xx * 2 + 1];
+                    u32 r = (v >> 11) & 31, g = (v >> 6) & 31, b = (v >> 1) & 31;
+                    d[xx] = ((v & 1) ? 0xFF000000u : 0) | ((r << 3) | (r >> 2)) << 16 | ((g << 3) | (g >> 2)) << 8 | ((b << 3) | (b >> 2));
+                }
+        }
+        e.tex = NULL;
+        e.w = tb.w;
+        e.h = tb.h;
+        e.chunk = -1;
+        if (!upload_decoded(x, key, tb.w, tb.h, &e)) return 0;
+        x->textures[key] = e;
+        if (e.chunk >= 0) x->chunkUse[e.chunk] = x->presentCount;
+        x->stats.tDecode += h64_prof_now(x->sys) - d0;
+        x->stats.textureUploads++;
+        x->stats.texelsDecoded += count;
+    }
+    // Tile 0 stands for the whole picture while the rectangle is drawn.
+    tl = &st->tiles[0];
+    saved = *tl;
+    memset(tl, 0, sizeof(*tl));
+    tl->fmt = (u8)bg->fmt;
+    tl->size = (u8)bg->siz;
+    tl->palette = (u8)bg->pal;
+    tl->stride = rowBytes;
+    tl->flags = TILE_CLAMP_S | TILE_CLAMP_T;
+    tl->shi = (bg->imageW - 1) << 2;
+    tl->thi = (bg->imageH - 1) << 2;
+    if (bg->copy)
+    {
+        // As the strips: copy mode, inclusive lower-right corner, dsdx 4.0.
+        w[0] = 0x24000000u | (u32)((bg->frameX + bg->frameW - 4) & 0xFFF) << 12 | (u32)((bg->frameY + bg->frameH - 4) & 0xFFF);
+        w[3] = 0x10000400u;
+    }
+    else
+    {
+        w[0] = 0x24000000u | (u32)((bg->frameX + bg->frameW) & 0xFFF) << 12 | (u32)((bg->frameY + bg->frameH) & 0xFFF);
+        w[3] = (u32)(bg->scaleW & 0xFFFF) << 16 | (u32)(bg->scaleH & 0xFFFF);
+    }
+    w[1] = (u32)(bg->frameX & 0xFFF) << 12 | (u32)(bg->frameY & 0xFFF);
+    w[2] = (u32)(bg->imageX & 0xFFFF) << 16 | (u32)(bg->imageY & 0xFFFF);
+    x->bgTex = e.tex;
+    x->bgBind = tb;
+    x->fbLoad.valid = 0;
+    x->tmemGen++;
+    tex_rect(x, w, 0);
+    x->bgTex = NULL;
+    *tl = saved;
+    x->tmemGen++;
+    x->stateDirty = 1;
+    x->stats.bgWhole++;
+    return 1;
+}
+
+static void xenos_background(void *user, const H64RenderBg *bg)
+{
+    Xenos *x = (Xenos *)user;
+    u64 t0 = h64_prof_now(x->sys);
+    flush_batch(x);
+    x->stateDirty = 1;
+    if (bg) x->bgSkip = bg_whole(x, bg);
+    else if (x->bgSkip)
+    {
+        x->bgSkip = 0;
+        x->tmemGen++;
+    }
+    x->stats.tRdp += h64_prof_now(x->sys) - t0;
+}
+
 static void xenos_rdp(void *user, const u64 *words, u32 count)
 {
     Xenos *x = (Xenos *)user;
@@ -3424,6 +4466,13 @@ static void xenos_rdp(void *user, const u64 *words, u32 count)
         w[i * 2 + 1] = (u32)words[i];
     }
     op = (w[0] >> 24) & 0x3F;
+    if (x->bgSkip && (op == 0x24 || op == 0x33 || op == 0x34))
+    {
+        // A background drawn whole (bg_whole): its strips' loads and rectangles.
+        x->tmemGen++;
+        x->stats.tRdp += h64_prof_now(x->sys) - tStart;
+        return;
+    }
     if (op != 0x26 && op != 0x27 && op != 0x28 && op != 0x29 && op != 0x00)
     {
         flush_batch(x);
@@ -3447,8 +4496,28 @@ static void xenos_rdp(void *user, const u64 *words, u32 count)
         // Profile: only loads as wide as the image read its picture (Vigilante
         // 8 keeps fonts and palettes in memory once drawn into).
         if (slot >= 0 && x->sys->options.gfxCopyBackSameWidth && x->st->texWidth != x->fb[slot].width) slot = -1;
+        // Profile: only loads whose texels are as big as the image's pixels
+        // read its picture (StarCraft 64 keeps 8-bit map data in its 16-bit frames).
+        if (slot >= 0 && x->sys->options.gfxCopyBackSameSize && (1u << x->st->texSize) >> 1 != x->fb[slot].bytes) slot = -1;
         x->tmemDataGen++;
         x->fbLoad.valid = 0;
+        if (op != 0x30)
+        {
+            // Profile gfxScreenBlend: where the last load from the colour image itself went.
+            const H64RdpState *ls = x->st;
+            u32 ta = ls->texAddr & 0xFFFFFF, ca = ls->colorAddr & 0xFFFFFF, off = ls->tiles[(w[1] >> 24) & 7].offset;
+            if (ls->texSize == 2 && ls->colorFmt == FB_RGBA5551 && ls->texWidth == ls->colorWidth && ta >= ca &&
+                ta < ca + ls->colorWidth * 2 * 480)
+                x->frameTmem = (int)off;
+            else if ((int)off == x->frameTmem)
+                x->frameTmem = -1;
+            // ... and from the depth image's memory (the glow mask).
+            u32 da = ls->depthAddr & 0xFFFFFF;
+            if (ta >= da && ta < da + ls->texWidth * 2 * 64)
+                x->maskTmem = (int)off;
+            else if ((int)off == x->maskTmem)
+                x->maskTmem = -1;
+        }
         if (op != 0x30) fb_load(x, w, op == 0x33);
         u32 lo, n;
         load_range(x->st, w, op, &lo, &n);
@@ -3492,13 +4561,54 @@ static void xenos_rdp(void *user, const u64 *words, u32 count)
     // image, then draws the shadows into it as 8-bit.
     int smallFill = x->sys->options.gfxSoft8bit && op == 0x36 && (x->st->rasterFlags & RS_FILL) &&
                     x->st->colorFmt == FB_RGBA5551 && x->st->colorWidth && x->st->colorWidth <= 64;
-    if ((op == 0x24 || op == 0x25 || (op >= 0x08 && op <= 0x0F)) && skip_zimage(x))
+    int draws = op == 0x24 || op == 0x25 || op == 0x36 || (op >= 0x08 && op <= 0x0F);
+    if (x->sys->options.gfxScreenBlend && (op == 0x24 || op == 0x25))
+    {
+        if (skip_zimage(x))
+        {
+            mask_record(x, w);   // not drawn: draw_mask_screen draws it where the glow goes
+            x->stats.tRdp += h64_prof_now(x->sys) - tStart;
+            return;
+        }
+        if (mask_composite(x, w, op))
+        {
+            x->stats.tRdp += h64_prof_now(x->sys) - tStart;
+            return;
+        }
+    }
+    // Profile gfxSoftSprites: 16-bit images at most 64 wide (Mario Tennis's
+    // line judge, drawn there with its own depth clear, then used as a
+    // cut-out texture) and, with gfxSkipZImage, the sprites drawn into the
+    // depth image's memory are drawn in software into memory; depth clears
+    // also fill memory (sprite = 2: drawn by the GPU too).
+    int sprite = 0;
+    if (x->sys->options.gfxSoftSprites && draws)
+    {
+        if (skip_zimage(x))
+        {
+            // Small depth clears only (the glow mask: draw_mask_screen).
+            sprite = op == 0x36 ? 2 : 0;
+            // Only small depth clears (the judge's: 384 x 11): the frame's
+            // whole clear stays on the GPU alone.
+            if (op == 0x36)
+            {
+                u32 cw = (((w[0] >> 12) & 0xFFF) >> 2) - (((w[1] >> 12) & 0xFFF) >> 2) + 1;
+                u32 ch = ((w[0] & 0xFFF) >> 2) - ((w[1] & 0xFFF) >> 2) + 1;
+                if (cw * ch > 8192) sprite = 0;
+            }
+        }
+        // Triangles and fills only: the rectangles it draws into its 32-wide
+        // image copy pieces of the frame (memory without copy-backs), ~130 a
+        // frame for nothing.
+        else if (x->st->colorFmt == FB_RGBA5551 && x->st->colorWidth && x->st->colorWidth <= 64 && op != 0x24 && op != 0x25)
+            sprite = 1;
+    }
+    if ((op == 0x24 || op == 0x25 || (op >= 0x08 && op <= 0x0F)) && skip_zimage(x) && !sprite)
     {
         x->stats.tRdp += h64_prof_now(x->sys) - tStart;
         return;   // profile gfxSkipZImage: not drawn (skip_zimage)
     }
-    if (((x->sys->options.gfxSoft8bit && x->st->colorFmt == FB_I8) || tiny || smallFill) &&
-        (op == 0x24 || op == 0x25 || op == 0x36 || (op >= 0x08 && op <= 0x0F)))
+    if (((x->sys->options.gfxSoft8bit && x->st->colorFmt == FB_I8) || tiny || smallFill || sprite) && draws)
     {
         // (Profile gfxSoftTiny: the same for drawing within a scissor of at
         // most 16x16 pixels: Paper Mario draws each shaded palette as a 16x1
@@ -3509,7 +4619,7 @@ static void xenos_rdp(void *user, const u64 *words, u32 count)
         // loads of it copy nothing back. Yoshi's Story redraws its scenery
         // tiles so each frame while Yoshi moves.
         H64RdpState *st = x->sys->rdpState;
-        u32 lo = st->colorAddr & 0xFFFFFF, hi = lo + (st->colorWidth ? st->colorWidth : 320) * (tiny ? (st->scissorYhi >> 2) + 1 : 240) *
+        u32 lo = st->colorAddr & 0xFFFFFF, hi = lo + (st->colorWidth ? st->colorWidth : 320) * (tiny || sprite ? (st->scissorYhi >> 2) + 1 : 240) *
                                                (st->colorFmt == FB_RGBA8888 ? 4 : st->colorFmt >= FB_RGBA5551 ? 2 : 1);
         t0 = h64_prof_now(x->sys);
         st->softDraw = 1;
@@ -3521,8 +4631,10 @@ static void xenos_rdp(void *user, const u64 *words, u32 count)
             // memory holds an old one. Banjo-Tooie draws Banjo's shadow with
             // a decal depth test: tested against that, it came out as
             // scattered dots instead of his silhouette.
+            // (Profile gfxSoftSprites: a small image's own depth clear is in
+            // memory, so its depth test is kept; not in the depth image itself.)
             u32 db = st->depthBlendFlags;
-            if (!tiny) st->depthBlendFlags &= ~(u32)(DB_DEPTH_TEST | DB_DEPTH_UPDATE);
+            if (!tiny && !(sprite && !skip_zimage(x))) st->depthBlendFlags &= ~(u32)(DB_DEPTH_TEST | DB_DEPTH_UPDATE);
             h64_rdp_command(x->sys, words, count);
             st->depthBlendFlags = db;
         }
@@ -3539,7 +4651,7 @@ static void xenos_rdp(void *user, const u64 *words, u32 count)
         x->stats.tState += h64_prof_now(x->sys) - t0;
         // A small 16-bit fill also clears the GPU's image as before (the
         // game may draw there with the GPU too).
-        if (!smallFill || x->debug == 21)   // xenosdebug=21: software only (measure)
+        if ((!smallFill && sprite != 2) || x->debug == 21)   // xenosdebug=21: software only (measure)
         {
             x->stats.tRdp += h64_prof_now(x->sys) - tStart;
             return;
@@ -3805,6 +4917,16 @@ u32 h64_xenos_set_hd_pack(H64Renderer *r, const char *path, u32 budgetMB)
     return count;
 }
 
+// Profile gfxFrameReuse: whether the GPU drew a frame in the last few presents
+// (the game draws with the RDP now, not with the CPU).
+static int frame_drawn_lately(const Xenos *x)
+{
+    u32 i;
+    for (i = 0; i < FB_SLOTS; i++)
+        if (x->fb[i].valid && x->fb[i].tex && x->presentCount - x->fb[i].drawnAt <= 8) return 1;
+    return 0;
+}
+
 void h64_xenos_present_vi(H64Renderer *r, const u32 *vi)
 {
     Xenos *x = X(r);
@@ -3961,6 +5083,8 @@ void h64_xenos_present_vi(H64Renderer *r, const u32 *vi)
         x->shownV = x->vMax;
         x->shownTiled = 1;
     }
+    else if (x->sys->options.gfxFrameReuse && frame_drawn_lately(x))
+        ;   // the frames' memory is not their picture (8-bit data): black for the field or two before the GPU has this one
     else if (x->drewFrame || ++x->blankPresents > 600)
     {
         if (x->sys->options.gfxNoOldFrame && x->loadHold)
@@ -4054,11 +5178,26 @@ H64Renderer *h64_xenos_create(H64System *sys, IDirect3DDevice9 *dev)
     x->api.rdp = xenos_rdp;
     x->api.triangle = xenos_triangle;
     x->api.reset = xenos_reset;
+    x->api.background = xenos_background;
+    x->bgTex = NULL;
+    x->bgSkip = 0;
     x->sys = sys;
     x->dev = dev;
     sys->options.rdpStateOnly = 1;
     x->st = h64_rdp_state(sys);
     x->combineRaw = 0;
+    x->screenBlend = 0;
+    x->frameTmem = -1;
+    x->maskValid = 0;
+    x->maskSt = x->maskTmp = NULL;
+    x->maskTmem = -1;
+    x->forceScreen = 0;
+    x->curLevels = x->batchLevels = 1;
+    x->mipWarned = 0;
+    x->mipRejectLogs = 0;
+    x->mipBytes = 0;
+    memset(&x->mipMemo, 0, sizeof(x->mipMemo));
+    x->mipMemo.gen = 0xFFFFFFFFu;
     x->textureBytes = 0;
     x->poolBytes = 0;
     x->retires = 0;
@@ -4080,6 +5219,10 @@ H64Renderer *h64_xenos_create(H64System *sys, IDirect3DDevice9 *dev)
     memset(x->staleTmem, 0, sizeof(x->staleTmem));
     x->staleCount = 0;
     x->ramCopyLo = x->ramCopyHi = x->ramCopyGen = 0;
+    x->zCopyLo = x->zCopyHi = 0;
+    x->zUp[0] = x->zUp[1] = NULL;
+    x->zUpNext = 0;
+    x->psDepthUp = NULL;
     x->freshGen = x->freshUsed = 0;
     x->ramShadow = NULL;
     memset(&x->fbLoad, 0, sizeof(x->fbLoad));
@@ -4161,6 +5304,7 @@ H64Renderer *h64_xenos_create(H64System *sys, IDirect3DDevice9 *dev)
     x->pendingLo = x->pendingHi = 0;
     x->psFill = compile_ps(dev, s_psFillSource);
     x->psFallback = compile_ps(dev, s_psFallbackSource);
+    x->psDepthUp = compile_ps(dev, s_psDepthUpSource);
     x->dummy = make_dummy(dev);
     for (i = 0; i < 2; i++)
         if (FAILED(dev->CreateTexture(RT_WIDTH, RT_HEIGHT, 1, 0, D3DFMT_LIN_A8R8G8B8, D3DPOOL_DEFAULT, &x->cpuFb[i], NULL)))
@@ -4239,13 +5383,21 @@ void h64_xenos_free(H64Renderer *r)
     }
     for (it = x->shaders.begin(); it != x->shaders.end(); ++it)
         if (it->second) it->second->Release();
+    for (it = x->shadersCvg.begin(); it != x->shadersCvg.end(); ++it)
+        if (it->second) it->second->Release();
+    for (it = x->shadersScreen.begin(); it != x->shadersScreen.end(); ++it)
+        if (it->second) it->second->Release();
     for (i = 0; i < FB_SLOTS; i++)
     {
         if (x->fb[i].tex) x->fb[i].tex->Release();
         if (x->fb[i].front) x->fb[i].front->Release();
     }
     for (i = 0; i < 2; i++)
+    {
         if (x->cpuFb[i]) x->cpuFb[i]->Release();
+        if (x->zUp[i]) x->zUp[i]->Release();
+    }
+    if (x->psDepthUp) x->psDepthUp->Release();
     if (x->dummy) x->dummy->Release();
     if (x->psCopy) x->psCopy->Release();
     if (x->psFill) x->psFill->Release();
@@ -4269,7 +5421,28 @@ void h64_xenos_free(H64Renderer *r)
     if (x->backBuffer) x->backBuffer->Release();
     x->sys->options.rdpStateOnly = 0;
     free(x->ramShadow);
+    delete x->maskSt;
+    delete x->maskTmp;
     delete x;
+}
+
+u32 h64_xenos_copy_back_all(H64Renderer *r, u32 *addr, u32 *bytes, u32 max)
+{
+    Xenos *x = X(r);
+    u32 i, n = 0;
+    for (i = 0; i < FB_SLOTS; i++)
+    {
+        FbSlot *s = &x->fb[i];
+        u32 w, h;
+        if (!s->valid || !s->gpuDirty || s->fmt == FB_I4) continue;
+        copy_back(x, (int)i);
+        w = s->width ? s->width : 320;
+        h = s->height ? s->height : 240;
+        if (s->drawnH && s->drawnH < h) h = s->drawnH;
+        if (n < max) { addr[n] = s->addr; bytes[n] = w * h * s->bytes; }
+        n++;
+    }
+    return n < max ? n : max;
 }
 
 int h64_xenos_shown_frame_to_rdram(H64Renderer *r, u32 *addr, u32 *bytes, u8 *before, u32 beforeSize)
@@ -4283,6 +5456,12 @@ int h64_xenos_shown_frame_to_rdram(H64Renderer *r, u32 *addr, u32 *bytes, u8 *be
     int pick[2], np = 0, k, shown = x->shownSlot;
     u32 lo = 0xFFFFFFFFu, hi = 0, i;
     if (shown < 0) return 0;
+    // Profile gfxFrameReuse (StarCraft 64): the frames' memory holds the
+    // game's own data (its 8-bit pictures in the lower half of the mission
+    // frames, the mission's data where the menu frames were): the state takes
+    // RDRAM as it is. Two stale menu frames written there made states that
+    // crashed when loaded.
+    if (x->sys->options.gfxFrameReuse) return 0;
     pick[np++] = shown;
     {
         // The other buffer: the newest other image as wide (a paused game
@@ -4494,7 +5673,10 @@ void h64_xenos_set_debug(H64Renderer *r, int mode)
     x->debug = mode;
     s_logCompiles = mode == 18;
     x->shaders.clear();   // leaks the compiled shaders: debug only
+    x->shadersCvg.clear();
     x->shaderT1.clear();
+    x->shadersScreen.clear();
+    x->shaderT1Screen.clear();
 }
 
 void h64_xenos_stats(H64Renderer *r, H64XenosStats *out, int reset)

@@ -106,6 +106,38 @@ void test_rdp_tmem_rgba16(H64TestContext *ctx)
         }
     }
     H64_CHECK(ctx, !h64_rdp_fetch_row_argb(sys->rdpState, &sys->rdpState->tiles[0], 0, 0, 1, 1, &s));   // TLUT: not here
+    {
+        // The palette row path gives h64_rdp_fetch_texel's texels for CI4 and
+        // CI8 (both palette types), whatever TMEM holds, from odd starts too.
+        H64RdpState *st = sys->rdpState;
+        H64RdpTile tile = st->tiles[0];
+        u32 pal[256], row[37], i, k, seed = 12345, size, type, tt;
+        for (k = 0; k < 4096; k++) { seed = seed * 1103515245u + 12345u; st->tmem[k] = (u8)(seed >> 16); }
+        for (size = 0; size < 2; size++)
+            for (type = 0; type < 2; type++)
+                for (tt = 0; tt < 4; tt++)
+                {
+                    tile.size = size;
+                    tile.fmt = 2;
+                    tile.maskS = 0;
+                    tile.palette = 5 + tt;
+                    tile.offset = 0x40 * tt + 8;
+                    tile.stride = 24;
+                    h64_rdp_tlut_argb(st, (int)type, pal);
+                    H64_CHECK(ctx, h64_rdp_fetch_row_ci(st, &tile, 3 + tt, tt * 7, 37, pal, row));
+                    for (i = 0; i < 37; i++)
+                    {
+                        h64_rdp_fetch_texel(st, &tile, 3 + tt + i, tt * 7, 1, (int)type, &t);
+                        H64_CHECK_EQ(ctx, row[i], (u32)(t.c[3] & 0xFF) << 24 | (u32)(t.c[0] & 0xFF) << 16 |
+                                                      (u32)(t.c[1] & 0xFF) << 8 | (u32)(t.c[2] & 0xFF));
+                    }
+                }
+        tile.size = 2;
+        H64_CHECK(ctx, !h64_rdp_fetch_row_ci(st, &tile, 0, 0, 1, pal, row));
+        tile.size = 1;
+        tile.maskS = 3;
+        H64_CHECK(ctx, !h64_rdp_fetch_row_ci(st, &tile, 0, 0, 1, pal, row));
+    }
     free_sys(sys);
 }
 

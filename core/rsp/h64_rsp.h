@@ -55,7 +55,7 @@ struct H64Rsp
     u32 r[32];
     u32 pc, nextPc;            // 12-bit IMEM addresses
     // Vector unit (element 0 is the first in memory order)
-    u16 vr[32][8];
+    H64_ALIGN(16) u16 vr[32][8];   // 16-byte aligned with the accumulator and flags after it (the recompiler's VMX code)
     u16 acch[8], accm[8], accl[8];
     u16 vcoh[8], vcol[8], vcch[8], vccl[8], vce[8];   // 0 or 0xFFFF per element
     s16 divin, divout;
@@ -92,6 +92,18 @@ struct H64Rsp
     int gfxMeasure;            // --gfx-cost-log: this LLE graphics task's HLE counts below
     u64 gfxClocks0;
     u32 gfxVerts, gfxTris, gfxCommands;
+    // Wait loops (not state): the loop head last branched back to, and the
+    // machine state at its last visit (h64_rsp_advance).
+    u32 loopPc, loopRejectPc;
+    int loopValid, loopImpure;
+    u32 loopR[32];
+    H64RspStage loopStage[3];
+    int loopSingleIssue;
+    u32 loopDelayTarget;
+    u64 loopClocks, loopInsns, loopStalls, loopDual;
+    u64 loopSkipped;           // instructions skipped (statistics)
+    u64 syncs;                 // catch-ups with the CPU that ran the RSP (statistics)
+    int imemDirty;             // IMEM may have changed since the recompiler last looked (not state)
 };
 
 // Decoded instructions, one per IMEM word (checked against the word; not
@@ -113,6 +125,29 @@ void h64_rsp_slice_event(H64System *sys);   // scheduler: H64_EV_RSP
 void h64_rsp_step(H64System *sys);
 // One issue group (one or two instructions); returns its length in RCP cycles.
 u32 h64_rsp_issue(H64System *sys);
+// One issue group with the wait-loop logic, its cycles taken from cycleFrac;
+// returns 1 when the RSP halted (end-of-task bookkeeping done).
+int h64_rsp_interp_group(H64System *sys);
+
+// Recompiler support (h64_rsp_jit.cpp).
+#define H64_RSPOP_LOAD   0x01u
+#define H64_RSPOP_STORE  0x02u
+#define H64_RSPOP_BRANCH 0x04u
+#define H64_RSPOP_VECTOR 0x08u
+#define H64_RSPOP_PURE   0x40u
+// The pipeline state an issue group depends on.
+struct H64RspSim
+{
+    H64RspStage stage[3];
+    int singleIssue, delaySlot;
+    u32 delayTarget;
+};
+void h64_rsp_decode_op(u32 word, H64RspOp *op);
+// Runs one instruction as the interpreter does, without pc or counters.
+void h64_rsp_exec_op(H64System *sys, u32 op, u32 pc);
+// The clocks of the issue group starting with instruction word w0 (w1 follows
+// it), and the pipeline state after it; `taken`: the group's branch is taken.
+u32 h64_rsp_sim_group(H64RspSim *s, u32 w0, u32 w1, int taken, u32 target, u32 *issued, u32 *stalls, u32 *dual);
 
 // SP registers at 0x04040000 (reg 0..7) and SP_PC at 0x04080000.
 u32 h64_sp_read(H64System *sys, u32 reg);
@@ -120,6 +155,8 @@ void h64_sp_write(H64System *sys, u32 reg, u32 value);
 u32 h64_sp_pc_read(H64System *sys);
 void h64_sp_pc_write(H64System *sys, u32 value);
 void h64_sp_dma_event(H64System *sys);   // scheduler: the current DMA block is done
+// The recompiler (h64_rsp_jit.cpp): runs the RSP while cycleFrac allows.
+void h64_rsp_jit_advance(H64System *sys);
 
 // Vector unit (h64_rsp_vu.cpp).
 void h64_rsp_vu_init_tables(H64Rsp *rsp);

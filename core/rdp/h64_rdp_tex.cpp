@@ -353,6 +353,42 @@ int h64_rdp_fetch_row_argb(const H64RdpState *st, const H64RdpTile *tile, u32 s0
     return 1;
 }
 
+// Arcade ports (libdragon) draw ~250 CI4/CI8 rectangles a frame: one texel
+// at a time cost the console's graphics worker ~6 ms a frame.
+void h64_rdp_tlut_argb(const H64RdpState *st, int tlutType, u32 *pal)
+{
+    u32 k;
+    for (k = 0; k < 256; k++)
+    {
+        u32 w = tm16(st, 0x400 | (k << 2));
+        if (tlutType) pal[k] = (w & 0xFF) << 24 | (w >> 8) << 16 | (w >> 8) << 8 | (w >> 8);
+        else
+        {
+            u32 r = (w >> 11) & 31, g = (w >> 6) & 31, b = (w >> 1) & 31;
+            pal[k] = ((w & 1) ? 0xFF000000u : 0) | ((r << 3) | (r >> 2)) << 16 | ((g << 3) | (g >> 2)) << 8 | ((b << 3) | (b >> 2));
+        }
+    }
+}
+
+int h64_rdp_fetch_row_ci(const H64RdpState *st, const H64RdpTile *tile, u32 s0, u32 t, u32 n, const u32 *pal, u32 *out)
+{
+    u32 i, base = tile->offset + tile->stride * t, x = ((t & 1) << 2) ^ 3;
+    if (tile->size > 1 || tile->maskS) return 0;
+    if (tile->size == 1)
+        for (i = 0; i < n; i++)
+            out[i] = pal[st->tmem[((((base + s0 + i) & 0x7FF) ^ x) ^ 3) & 0xFFF]];   // tm8(index8(...))
+    else
+    {
+        u32 hi = (u32)tile->palette << 4;
+        for (i = 0; i < n; i++)
+        {
+            u32 s = s0 + i, w = st->tmem[((((base + (s >> 1)) & 0x7FF) ^ x) ^ 3) & 0xFFF];
+            out[i] = pal[hi | ((w >> ((~s & 1) * 4)) & 0xF)];
+        }
+    }
+    return 1;
+}
+
 static void fetch_yuv(const H64RdpState *st, const H64RdpTile *tile, u32 s, u32 t, u32 chromaX, H64RdpTexel *o)
 {
     u32 bo = tile->offset + tile->stride * t;

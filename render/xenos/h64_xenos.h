@@ -49,9 +49,18 @@ int h64_xenos_save_frame(H64Renderer *r, const char *path);
 // worker must be idle and the device this thread's.
 int h64_xenos_shown_frame_to_rdram(H64Renderer *r, u32 *addr, u32 *bytes, u8 *before, u32 beforeSize);
 
+// Render tests (rendertest=): every image the GPU drew since its last copy
+// back is written into RDRAM in its own format (as copy backs do). Returns how
+// many, with their RDRAM ranges in addr/bytes (at most max). Waits for the GPU.
+u32 h64_xenos_copy_back_all(H64Renderer *r, u32 *addr, u32 *bytes, u32 max);
+
 // Debug output of combined primitives: 0 normal, 1 solid red, 2 shade
 // colour only, 3 texture 0 only.
 void h64_xenos_set_debug(H64Renderer *r, int mode);
+// Compiled pixel shaders are kept in this file (all games, all renderers) and
+// read back instead of compiling again: a drawing mode met for the first time
+// stutters once, not every session. "" (default): no cache.
+void h64_xenos_set_shader_cache(const char *path);
 
 struct H64XenosStats
 {
@@ -59,6 +68,7 @@ struct H64XenosStats
     u32 textureUploads, textureCreates, shaderCompiles, presents, copyBacks, fbSwitches;
     u32 texelsDecoded;
     u32 fbTexRects;   // rectangles textured straight from a frame the GPU drew
+    u32 mipDraws;     // state setups drawing with a mip chain (texture LOD)
     u64 tCopyBack;    // copy-backs (GPU wait, readback, conversion)
     u64 tCopyBackWait;   // inside tCopyBack: waiting for the GPU
     u64 tLoads;       // texture loads in the software RDP (inside tState)
@@ -67,6 +77,7 @@ struct H64XenosStats
     u32 cpuWrittenLoads;    // loads from GPU frames the CPU wrote over since (no copy back)
     u32 cpuSprites;         // presents with pixels the CPU drew over the frame (profile gfxCpuSprites)
     u32 cimgUploads;        // frames started from the memory the CPU wrote (profile gfxCimgFromRdram)
+    u32 zUploads;           // depth images written into the EDRAM depth from memory (profile gfxRdramCopy)
     // The largest texture decoded: its size, tile (fmt, size, stride, masks, flags) and source
     // (0 triangle, 1 rectangle).
     u32 bigW, bigH, bigFmt, bigSize, bigStride, bigMaskS, bigMaskT, bigFlags, bigRect, bigCount;
@@ -79,6 +90,7 @@ struct H64XenosStats
     u64 tArenaWait, maxArenaWait;         // waiting for the GPU before reusing an arena chunk: total, longest
     u32 arenaSkips;                       // arena chunks skipped because the GPU still used them
     u32 retires;          // texture cache emptied (full)
+    u32 bgWhole;          // S2DEX backgrounds drawn as one picture (profile gfxBgWhole)
 };
 // Presents with these VI registers (a copy taken at the VI, for the graphics worker).
 void h64_xenos_present_vi(H64Renderer *r, const u32 *viRegs);

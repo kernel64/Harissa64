@@ -81,6 +81,12 @@ static const GameProfile s_profiles[] = {
     // later. The old frames copied back over them drew both black (and cost
     // ~117 ms a frame on the console).
     { "NFD", "Flying Dragon", H64_GP_COPY_BACK_SAME_WIDTH },
+    // As Rogue Squadron: the storm sky and rain of a fight are textures loaded
+    // from memory where the intro and menus drew their larger frames. Those
+    // old frames copied back over them drew grey rectangles over the whole
+    // picture until a state load dropped them (the user's report; console
+    // from boot, attract fight: fixed).
+    { "NKI", "Killer Instinct Gold", H64_GP_COPY_BACK_SAME_WIDTH },
     // Never sets the texture conversion (F3DEX2 2.08): its textures were
     // read as YUV, a grey picture.
     { "NXO", "Cruis'n Exotica", H64_GP_OTHERMODE_INIT },
@@ -161,6 +167,12 @@ static const GameProfile s_profiles[] = {
     // bars) until a state load dropped the frames. The original game made
     // no copy back from its character select to a match.
     { "NAL", "Super Smash Bros.", H64_GP_COPY_BACK_SAME_WIDTH },
+    // After Face Lift it draws one frame into 0x254080 (the still behind
+    // "MARIO WINS"), then loads the winner's coins and later the boards'
+    // textures into that memory: copied back, the old frame replaced them
+    // (black boxes, a broken board until the game was restarted; GitHub
+    // issue #32). Its frame reads are as wide as the frame.
+    { "CLB", "Mario Party", H64_GP_COPY_BACK_SAME_WIDTH },
     // Calls osContInit before its timers exist: a cold boot with Count near
     // 0 armed a timer there and read a null pointer (nothing on screen).
     { "NBX", "BattleTanx", H64_GP_BOOT_TIME },
@@ -268,6 +280,15 @@ static const GameProfile s_profiles[] = {
     // keeps the RSP busy 200000 cycles or more (the worker's 400000) and the
     // game never starts another one (host: h64test --async 200000).
     { "NCS", "S.C.A.R.S.", H64_GP_SHORT_GFX_TASK },
+    // Its intro rewrites the blood texture about 150000 cycles into each
+    // graphics task. With the worker's 400000, the display list's parse
+    // could copy the texture after the CPU had written the next frame's
+    // blood: red lines and a red band at the bottom of the gun barrel (only
+    // from the boot, in motion). Tasks end at 100000 cycles: the CPU waits for
+    // the parse before it writes (h64test --async 100000: the snapshot and
+    // RDRAM agree at each task end over the whole intro; 400000: up to 2000
+    // bytes differ).
+    { "NGE", "GoldenEye 007", H64_GP_SHORT_GFX_TASK },
     // Writes its display list while the RSP runs it: the list branches to
     // itself until the CPU writes more. The HLE ran into it and left every
     // such task to the LLE RSP (~12 M RSP instructions a second). The lists
@@ -305,7 +326,12 @@ enum { H64_GX_SOFT_TINY = 1,    // options.gfxSoftTiny
        H64_GX_SKIP_ZIMAGE = 128,      // options.gfxSkipZImage
        H64_GX_DECAL_STENCIL = 256,    // options.gfxDecalStencil
        H64_GX_ALPHA_DITHER = 512,     // options.gfxAlphaDither
-       H64_GX_LOD_TILE = 1024 };      // options.gfxLodTile
+       H64_GX_LOD_TILE = 1024,        // options.gfxLodTile
+       H64_GX_SOFT_SPRITES = 2048,    // options.gfxSoftSprites
+       H64_GX_SCREEN_BLEND = 4096,    // options.gfxScreenBlend
+       H64_GX_COPY_BACK_SAME_SIZE = 8192,    // options.gfxCopyBackSameSize
+       H64_GX_BG_WHOLE = 16384,              // options.gfxBgWhole
+       H64_GX_FRAME_REUSE = 32768 };         // options.gfxFrameReuse
 struct GameExtra { const char *code; u32 extra; };
 static const GameExtra s_extras[] = {
     // Each character's shaded palette is drawn into a 16x1 image, then loaded
@@ -320,6 +346,11 @@ static const GameExtra s_extras[] = {
     // the RDP only draws the title over it: the GPU's frame was black with
     // the title (the frame's memory goes to the GPU first now).
     { "NLG", H64_GX_COPYBACK_ALPHA | H64_GX_CIMG_FROM_RDRAM },
+    // Its menus (character select: portrait, titles, help line) are in the
+    // frame's memory before the RDP draws the car and the bars over them
+    // (render test v8_quest: no RDP write there in 4 frames): the GPU's frame
+    // was black but for the car and the bars.
+    { "NV8", H64_GX_CIMG_FROM_RDRAM },
     // Builds its 2D pictures (title, menus, backgrounds) from quads whose
     // vertices only G_MODIFYVTX sets, without texture perspective: the
     // microcode halves their s, t as any vertex's (GitHub issue #22: textures
@@ -330,7 +361,15 @@ static const GameExtra s_extras[] = {
     // and back (two resolves and two full-screen restores of the 960x720
     // target), up to ~60 ms a frame at the start of each point. Nothing read
     // what the GPU drew there: not drawn (h64_xenos.cpp, skip_zimage).
-    { "NM8", H64_GX_SKIP_ZIMAGE },
+    // Those sprites are the ball's glow mask: drawn in software into memory
+    // now, and the glow ((1 - frame) * mask + frame, the frame behind it
+    // loaded from the colour image) blended by the GPU over its frame
+    // (copy-backs are off: the glow read stale memory, a green trail). The
+    // far line judge (and the far player on some courts) is drawn into a
+    // 64x64 image with its own depth clear, then shown as a cut-out texture:
+    // without copy-backs it was missing (GitHub issue #32). Drawn in
+    // software, with the depth test.
+    { "NM8", H64_GX_SKIP_ZIMAGE | H64_GX_SOFT_SPRITES | H64_GX_SCREEN_BLEND },
     // Each player's shadow: his silhouette drawn on the pitch as depth only,
     // then a dark quad as a decal (Z mode 3) over it. The GPU's decal test
     // only had the near side: the whole quad showed as a dark rectangle.
@@ -363,6 +402,22 @@ static const GameExtra s_extras[] = {
     // the RDP reads it from texel 0's tile when magnifying, tile + 1 (a mip
     // level, 0 there) drew them black (GitHub issue #27).
     { "NGR", H64_GX_ALPHA_DITHER | H64_GX_LOD_TILE },
+    // At a mission's start the map (8-bit, 320 wide) is written by the CPU
+    // into the lower half of the 16-bit frames and loaded from there: the
+    // GPU picture was copied back over it (~2000 copy backs a frame), the map
+    // was garbage, and copy backs without a snapshot overwrote the game's
+    // data in RDRAM, which then crashed (the user's save states, 2026-12-02).
+    // Its Advisor and briefing screens are ~16 animated-palette backgrounds a
+    // frame, ~600 strips: 30 VI/s on the console; each drawn whole instead.
+    // Its 640x480 menu frames (0x1767C0, 0x20CCC0) and its 320x240 mission
+    // frames (0x176540, 0x19BFC0) share memory, and in a mission the rest of
+    // the menu frames' memory holds game data. The renderer kept the menus'
+    // last frames (black, after the fade): the VI's origin for the first
+    // mission frame, 0x1767C0, is the first menu frame's address, so every
+    // other picture shown was that black frame, and a save state wrote both
+    // black frames (1.2 MB) into its RDRAM, over the mission's data: loading
+    // it crashed the game at once (black screen).
+    { "NSQ", H64_GX_COPY_BACK_SAME_SIZE | H64_GX_BG_WHOLE | H64_GX_FRAME_REUSE },
 };
 
 static void apply_idle_yield(H64System *sys);
@@ -400,6 +455,23 @@ void h64_apply_game_profile(H64System *sys)
     sys->options.gfxDecalStencil = (extra & H64_GX_DECAL_STENCIL) != 0;
     sys->options.gfxAlphaDither = (extra & H64_GX_ALPHA_DITHER) != 0;
     sys->options.gfxLodTile = (extra & H64_GX_LOD_TILE) != 0;
+    sys->options.gfxSoftSprites = (extra & H64_GX_SOFT_SPRITES) != 0;
+    sys->options.gfxScreenBlend = (extra & H64_GX_SCREEN_BLEND) != 0;
+    sys->options.gfxCopyBackSameSize = (extra & H64_GX_COPY_BACK_SAME_SIZE) != 0;
+    sys->options.gfxBgWhole = (extra & H64_GX_BG_WHOLE) != 0;
+    sys->options.gfxFrameReuse = (extra & H64_GX_FRAME_REUSE) != 0;
+    // Star Revenge 4.9 (an SM64 hack, game code NSM like SM64 itself): ~40000
+    // vertices and 18000 triangles a frame, the CPU waited ~15 ms a frame for
+    // the display list's parse (41 VI/s on the user's state). Its lists live
+    // in SM64's two graphics pools, so the next task's frame does not rewrite
+    // the one being parsed: late parse, 41 -> 59 VI/s, checked on the console
+    // running, jumping and in the pause menu (no wrong guess logged). Only this
+    // ROM: SM64's own late parse was never checked again.
+    if (!strcmp(sys->rom.name, "Star Revenge 4.9"))
+    {
+        sys->options.gfxLateParse = 1;
+        H64_INFO("[profile] Star Revenge 4.9: late display list parse");
+    }
     if (name) H64_INFO("[profile] %s: flags %X%s", name, f, extra ? " (+ extra options)" : "");
 }
 
@@ -415,6 +487,12 @@ static const GameCpi s_gameCpi[] = {
     // message arrives: 39-51 VI/s and the sound cut at 2 (the console's
     // recompiled code cannot keep up with that many instructions), 60 at 3.
     { "NNA", 3 },
+    // Donald Duck Goin' Quackers / Quack Attack: after some nephews' dialogue
+    // Donald never gets control back (GitHub issue #32; the "nephew softlock"
+    // speedrunners know from Project64 at Counter Factor 1). Project64's
+    // database gives the game Counter Factor 3 (= CountPerOp 3), which avoids
+    // it: 6 cycles per instruction here.
+    { "NDQ", 6 },
 };
 
 struct IdleYield { const char *code; u32 pc, runQueue; };
@@ -446,6 +524,18 @@ static void apply_idle_yield(H64System *sys)
     for (i = 0; i < sizeof(s_gameCpi) / sizeof(s_gameCpi[0]); i++)
         if (!memcmp(sys->rom.gameCode, s_gameCpi[i].code, 3)) sys->options.gameCpi = s_gameCpi[i].cpi;
     sys->options.countWaitPc = sys->options.countWaitStep = sys->options.countWaitQueue = 0;
+    // Homebrews made with libdragon keep its default game code "ED": its
+    // wait loops are found by their code (h64_jit_gen.cpp).
+    sys->options.libdragonWait = !memcmp(sys->rom.gameCode, "NED", 3);
+    // rdpq sends ~40 small DPC batches a frame: merged into a few worker jobs.
+    // Only with libdragon's own IPL3 (no known CIC): MK64 Amped Up keeps
+    // "NEDE" but is a libultra game.
+    sys->options.dpcMerge = sys->options.libdragonWait && sys->rom.cic == H64_CIC_UNKNOWN;
+    // SSF2T 64 polls PI_STATUS while the RSP runs: each read made the RSP
+    // catch up a few cycles (~2000 catch-ups a frame). Here the RSP falls
+    // behind on those reads (not exact: its interrupts can arrive up to a
+    // slice later); the user's choice for this game only (2026-11-27).
+    sys->options.rspLazyPiRead = sys->options.dpcMerge && !strcmp(sys->rom.name, "SSF2T64");
     for (i = 0; i < sizeof(s_countWait) / sizeof(s_countWait[0]); i++)
         if (!memcmp(sys->rom.gameCode, s_countWait[i].code, 3))
         {
@@ -492,17 +582,20 @@ void h64_apply_profile_flags(H64System *sys, u32 f)
     sys->options.gfxMaskToTile = (f & H64_GP_MASK_TO_TILE) != 0;
     if (f & H64_GP_FPU_NO_TRAPS) sys->cpu.fpuNoTraps = 1;
     sys->cpu.laxAlign64 = (f & H64_GP_LAX_ALIGN64) != 0;
+    sys->cpu.laxAlign = 0;
     sys->cpu.noOvTrap = (f & H64_GP_NO_OV_TRAP) != 0;
     if (!sys->options.strictCpu)
     {
         // ROM hacks are made on PC emulators (Project64, mupen64plus) that
         // let through what stops the console: a ROM DMA from an odd address,
-        // FPU exceptions, doubleword accesses 4 bytes off, integer overflows.
+        // FPU exceptions, doubleword accesses 4 bytes off, halfword and word
+        // accesses off alignment, integer overflows.
         // Games made for the console never do these (they would stop there),
         // so every game gets that tolerance; strictCpu keeps the console's way.
         sys->options.piOddCart = 1;
         sys->cpu.fpuNoTraps = 1;
         sys->cpu.laxAlign64 = 1;
+        sys->cpu.laxAlign = 1;
         sys->cpu.noOvTrap = 1;
     }
 }

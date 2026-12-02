@@ -26,9 +26,11 @@
 #include "../../core/common/h64_version.h"
 #include "../../core/common/h64_fenv.h"
 #include "../../core/system/h64_system.h"
+#include "../../core/rsp/h64_rsp_jit.h"
 #include "../../core/system/h64_profile.h"
 #include "../../core/cheat/h64_cheat.h"
 #include "../../core/rdp/h64_rdp_state.h"
+#include "../../core/rdp/h64_rdp.h"
 #include "../../core/rdp/h64_rdp_hires.h"
 #include "../../core/dynarec/h64_lockstep.h"
 #include "../../core/hle/h64_hle.h"
@@ -46,6 +48,7 @@
 #include "xb_ach.h"
 #include "xb_net.h"
 #include "xb_ra.h"
+#include "xb_rtest.h"
 
 // ---- Recompiler code memory (M0.3 result: only an image section linked
 // writable + executable runs generated code; /SECTION:.jitc,ERW in the project) ----
@@ -55,6 +58,8 @@ extern "C" VOID NTAPI KeSweepIcacheRange(PVOID Address, SIZE_T Size);
 // slow paths in the second); 16 MB filled up every ~40 s on DK64 and Conker,
 // and each flush recompiled ~6000 blocks.
 #define JIT_BYTES (32u * 1024u * 1024u)
+// Its last 2 MB hold the RSP recompiler's code (h64_rsp_jit.cpp).
+#define RSP_JIT_BYTES (2u * 1024u * 1024u)
 #pragma section(".jitc", read, write, execute)
 __declspec(allocate(".jitc")) static unsigned int s_jitMem[JIT_BYTES / 4] = { 1 };
 
@@ -491,6 +496,7 @@ static void PresentFrame(H64System *sys, H64Renderer *renderer)
     {
         u32 *regs = s_presentRegs[s_gfxQ.queued % WORK_SLOTS];
         memcpy(regs, sys->vi.regs, sizeof(s_presentRegs[0]) < sizeof(sys->vi.regs) ? sizeof(s_presentRegs[0]) : sizeof(sys->vi.regs));
+        h64_rdp_async_flush(sys);   // the frame's merged DPC batches first
         WorkStart(NULL, PresentJob, regs);
     }
     else
@@ -545,6 +551,7 @@ static void WorkersStop(H64System *sys)
     QueueStop(&s_audioQ);
     if (s_gfxQ.thread)
     {
+        h64_rdp_async_flush(sys);
         WorkWaitAll(NULL);
         QueueStop(&s_parseQ);
         QueueStop(&s_gfxQ);
@@ -565,6 +572,7 @@ static int s_fastFpu;    // fastfpu=1
 static int s_fullExits;  // fullexits=1
 static int s_statusFast = 1;  // statusfast=0
 static int s_noSuper;    // superblocks=0
+static int s_rspJit = 1; // rspjit=0: the LLE RSP is interpreted
 
 static u32 s_cpi = 2;    // cpi=N
 
@@ -633,13 +641,15 @@ static H64System *MakeSystem(const u8 *rom, u32 size, int jit)
 {
     H64System *sys = (H64System *)malloc(sizeof(H64System));
     if (!sys || h64_system_init(sys, rom, size, 0)) { free(sys); return NULL; }
-    if (jit && h64_jit_init(sys, s_jitMem, JIT_BYTES, FlushIcache))
+    if (jit && h64_jit_init(sys, s_jitMem, JIT_BYTES - RSP_JIT_BYTES, FlushIcache))
     {
         H64_ERROR("[jit] h64_jit_init failed");
         h64_system_free(sys);
         free(sys);
         return NULL;
     }
+    if (jit && s_rspJit && h64_rsp_jit_init(sys, (u8 *)s_jitMem + JIT_BYTES - RSP_JIT_BYTES, RSP_JIT_BYTES, FlushIcache))
+        H64_WARN("[rspjit] h64_rsp_jit_init failed: the RSP is interpreted");
     if (sys->jit) sys->jit->noFpu = s_jitNoFpu;
     if (sys->jit) sys->jit->noRegCache = s_noRegCache;
     if (sys->jit) sys->jit->noFpCache = s_noFpCache;
@@ -1263,6 +1273,7 @@ static int GameMenu(H64System *sys, H64Renderer *renderer, Config *c)
 {
     UiInput in;
     int settings = 0, cheats = 0, ach = 0, sel, result = -1;
+    h64_rdp_async_flush(sys);
     if (s_gfxQ.thread) WorkWaitAll(NULL);   // the device is this thread's while the menu shows
     BuildGameMenu();
     if (s_cheatsOpen && h64_cheat_count(sys->cheats)) { cheats = 1; BuildCheats(sys); }
@@ -1436,10 +1447,13 @@ static int RunGame(IDirect3DDevice9 *dev, Config *c, const char *romPath)
     free(data);
     if (!sys) { MessageScreen(dev, Tr(T_NOT_N64), rom, D3DCOLOR_XRGB(240, 60, 60)); return RG_BROWSER; }
     sys->options.hleGfx = c->hle;
+    sys->options.rspNoLoopSkip = !c->rspLoopSkip;
     sys->options.gfxTiming = c->gfxTiming;
     sys->options.strictCpu = c->strict;
     // Per-game settings (core/system/h64_profile.cpp); the ini may still force late parse.
     h64_apply_game_profile(sys);
+    if (!c->dpcMerge) sys->options.dpcMerge = 0;
+    if (!c->rspLazyPi) sys->options.rspLazyPiRead = 0;
     CheatsLoad(sys, c);
     s_cheatSel = 0;
     s_achSel = 0;
@@ -1483,6 +1497,18 @@ static int RunGame(IDirect3DDevice9 *dev, Config *c, const char *romPath)
             wp[sizeof(wp) - 1] = 0;
             xb_audio_dump(wp, c->wavDump);
         }
+    }
+    {
+        // Compiled shaders kept across sessions (h64_xenos_set_shader_cache).
+        char cache[64] = "";
+        if (c->shaderCache)
+        {
+            _snprintf(cache, sizeof(cache), "%s:\\cache", s_logDrive);
+            cache[sizeof(cache) - 1] = 0;
+            CreateDirectoryA(cache, NULL);
+            strcat(cache, "\\shaders.bin");
+        }
+        h64_xenos_set_shader_cache(cache);
     }
     renderer = h64_xenos_create(sys, dev);
     if (!renderer) { MessageScreen(dev, Tr(T_RENDERER_FAILED), Tr(T_SEE_LOG), D3DCOLOR_XRGB(240, 60, 60)); FreeSystem(sys); return RG_DASHBOARD; }
@@ -1576,7 +1602,7 @@ static int RunGame(IDirect3DDevice9 *dev, Config *c, const char *romPath)
                 seen = now;
             }
             // The plugged ports, for the games' controller probes (osContInit).
-            sys->padMask = 1;
+            sys->padMask = s_script ? (s_script->ports | 1u) : 1u;
             if (!s_script)
                 for (k = 0; k < 3; k++) if (s_padsMoreValid[k]) sys->padMask |= 2u << k;
         }
@@ -1748,6 +1774,7 @@ static int RunGame(IDirect3DDevice9 *dev, Config *c, const char *romPath)
         {
             int k;
             H64_INFO("[main] paused at VI %u", presented);
+            h64_rdp_async_flush(sys);
             if (s_gfxQ.thread) WorkWaitAll(NULL);
             for (k = 0; k < 400; k++) { Sleep(50); h64_xenos_present(renderer); }
             H64_INFO("[main] resumed");
@@ -1860,6 +1887,35 @@ static int RunGame(IDirect3DDevice9 *dev, Config *c, const char *romPath)
                          js ? (unsigned long long)(js->invalidations - jitInval) : 0ull,
                          js ? (unsigned long long)(js->flushes - jitFlush) : 0ull,
                          js ? (unsigned long long)((js->helperCalls - jitHelper) / framesSincePerf) : 0ull);
+                {
+                    // LLE RSP: instructions run and wait-loop instructions skipped per frame.
+                    static u64 rspInsPrev, rspSkipPrev, syncPrev;
+                    u64 skip = sys->rsp.loopSkipped - rspSkipPrev, ran = sys->rsp.instructions - rspInsPrev - skip;
+                    rspInsPrev = sys->rsp.instructions;
+                    rspSkipPrev = sys->rsp.loopSkipped;
+                    if (ran)
+                    {
+                        const H64RspJitStats *rs = h64_rsp_jit_stats(sys);
+                        static H64RspJitStats rsPrev;
+                        H64_INFO("[rsp] per frame: %llu instructions run, %llu skipped in wait loops, %.0f ns each (rsp lle time / run)"
+                                 "; recompiler: %llu entries, %llu groups interpreted, +%llu blocks, +%llu pools, +%llu flushes"
+                                 "; %llu catch-ups, helpers %llu vector %llu cop0, %llu budget exits; generated code %.1f ms",
+                                 (unsigned long long)(ran / framesSincePerf), (unsigned long long)(skip / framesSincePerf),
+                                 rsp * 1e6 * framesSincePerf / (double)ran,
+                                 rs ? (unsigned long long)((rs->entries - rsPrev.entries) / framesSincePerf) : 0ull,
+                                 rs ? (unsigned long long)((rs->interpGroups - rsPrev.interpGroups) / framesSincePerf) : 0ull,
+                                 rs ? (unsigned long long)(rs->compiles - rsPrev.compiles) : 0ull,
+                                 rs ? (unsigned long long)(rs->pools - rsPrev.pools) : 0ull,
+                                 rs ? (unsigned long long)(rs->flushes - rsPrev.flushes) : 0ull,
+                                 (unsigned long long)((sys->rsp.syncs - syncPrev) / framesSincePerf),
+                                 rs ? (unsigned long long)((rs->helpers[0] - rsPrev.helpers[0]) / framesSincePerf) : 0ull,
+                                 rs ? (unsigned long long)((rs->helpers[1] - rsPrev.helpers[1]) / framesSincePerf) : 0ull,
+                                 rs ? (unsigned long long)((rs->exitsBudget - rsPrev.exitsBudget) / framesSincePerf) : 0ull,
+                                 rs ? (rs->codeTicks - rsPrev.codeTicks) * 1000.0 / (double)freq.QuadPart / framesSincePerf : 0.0);
+                        if (rs) rsPrev = *rs;
+                        syncPrev = sys->rsp.syncs;
+                    }
+                }
                 if (js)
                 {
                     u64 ins = sys->cpu.instructions - insnsPrev, idle = js->idleSkipped - jitIdle;
@@ -1894,9 +1950,9 @@ static int RunGame(IDirect3DDevice9 *dev, Config *c, const char *romPath)
                          pr[H64_PROF_BLOCKS] * k, pr[H64_PROF_HELPER] * k, pr[H64_PROF_EVENTS] * k, pr[H64_PROF_TLB] * k, pr[H64_PROF_ASYNC_WAIT] * k,
                          pr[H64_PROF_WAIT_TASK] * k, pr[H64_PROF_WAIT_DPC] * k, pr[H64_PROF_WAIT_START] * k,
                          s_gfxQ.thread ? " (graphics and audio HLE run on workers, beside cpu)" : "");
-                H64_INFO("[xprof] ms/frame: rdp commands %.1f (state %.1f, textures %.1f: keys %.1f, decode %.1f [create %.1f lock %.1f decode %.1f], %u texels/frame, %u cache resets, arena %u textures %u chunk reuses (%u skipped, GPU wait %.1f, longest %.1f ms), %u rectangles from GPU frames) draw calls %.1f (%u a frame), copy-backs %.1f (GPU wait %.1f), TMEM loads %.1f, %u resolves (%u copy backs), %u loads over CPU writes, %u CPU sprite presents, %u frames from memory",
+                H64_INFO("[xprof] ms/frame: rdp commands %.1f (state %.1f, textures %.1f: keys %.1f, decode %.1f [create %.1f lock %.1f decode %.1f], %u texels/frame, %u cache resets, arena %u textures %u chunk reuses (%u skipped, GPU wait %.1f, longest %.1f ms), %u rectangles from GPU frames) draw calls %.1f (%u a frame), copy-backs %.1f (GPU wait %.1f), TMEM loads %.1f, %u resolves (%u copy backs), %u loads over CPU writes, %u CPU sprite presents, %u frames from memory, %u depth images from memory, %u backgrounds whole",
                          xs.tRdp * k, xs.tState * k, xs.tTexture * k, xs.tHash * k, xs.tDecode * k, xs.tCreate * k, xs.tLock * k,
-                         xs.tFill * k, xs.texelsDecoded / framesSincePerf, xs.retires, xs.arenaTextures, xs.arenaEvictions, xs.arenaSkips, xs.tArenaWait * k, xs.maxArenaWait * k * framesSincePerf, xs.fbTexRects, xs.tDraw * k, xs.draws / (framesSincePerf ? framesSincePerf : 1), xs.tCopyBack * k, xs.tCopyBackWait * k, xs.tLoads * k, xs.loadResolves, xs.resolveCopyBacks, xs.cpuWrittenLoads, xs.cpuSprites, xs.cimgUploads);
+                         xs.tFill * k, xs.texelsDecoded / framesSincePerf, xs.retires, xs.arenaTextures, xs.arenaEvictions, xs.arenaSkips, xs.tArenaWait * k, xs.maxArenaWait * k * framesSincePerf, xs.fbTexRects, xs.tDraw * k, xs.draws / (framesSincePerf ? framesSincePerf : 1), xs.tCopyBack * k, xs.tCopyBackWait * k, xs.tLoads * k, xs.loadResolves, xs.resolveCopyBacks, xs.cpuWrittenLoads, xs.cpuSprites, xs.cimgUploads, xs.zUploads, xs.bgWhole);
                 if (c->hdTextures && sys->rdpState && sys->rdpState->hires)
                 {
                     u32 hh, hn, hs, hl, hm, hf;
@@ -1990,6 +2046,7 @@ int __cdecl main()
     s_fullExits = cfg.fullExits;
     s_statusFast = cfg.statusFast;
     s_noSuper = !cfg.superblocks;
+    s_rspJit = cfg.rspJit;
     s_cpi = cfg.cpi >= 1 && cfg.cpi <= 8 ? (u32)cfg.cpi : 2;
     H64_INFO("[main] settings: mode=%s cpu=%s hle=%d rom=%s jitfpu=%d cpi=%d regcache=%d", cfg.mode, cfg.cpu, cfg.hle, cfg.rom[0] ? cfg.rom : "(auto)",
              cfg.jitFpu, cfg.cpi, cfg.regCache);
@@ -2034,6 +2091,11 @@ int __cdecl main()
         RunDynarecTest(&cfg, jitReport, sizeof(jitReport));
         MessageScreen(dev, status, jitReport,
                       strstr(jitReport, "DIVERGED") ? D3DCOLOR_XRGB(240, 60, 60) : D3DCOLOR_XRGB(200, 200, 120));
+    }
+    else if (cfg.renderTest[0] && dev)
+    {
+        // Render tests: scenes drawn by Xenos, images written next to them (xb_rtest.h), then the dashboard.
+        XbRenderTest(dev, cfg.renderTest, cfg.renderTestScale, cfg.xenosDebug);
     }
     else if (dev)
     {

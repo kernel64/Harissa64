@@ -13,6 +13,9 @@
 #include "../scheduler/h64_scheduler.h"
 
 #define H64_RDRAM_SIZE 0x800000u   // 8 MB (with the Expansion Pak)
+// Bytes allocated after RDRAM that nothing reads: the recompiler's native
+// stores to the unmapped 0x00800000-0x03EFFFFF land there (the bus drops them).
+#define H64_RDRAM_SINK 64u
 
 // MI interrupt bits (MI_INTR / MI_MASK).
 #define MI_INTR_SP 0x01u
@@ -87,6 +90,8 @@ enum
 struct H64Options
 {
     int hleBoot;        // 1: skip IPL3 and set up its results directly
+    int rspNoLoopSkip;  // 1: the LLE RSP runs its wait loops instruction by instruction (A/B checks)
+    int rspNoJit;       // 1: the LLE RSP is interpreted even when its recompiler is set up
     int emux;           // 1: answer the EMUX emulator-extension COP0 instructions
                         //    (XDETECT/XLOG/XIOCTL, used by n64-systemtest); 0: NOPs
     int noRdpDraw;      // 1: RDP commands are accepted (syncs, interrupts) but nothing is drawn;
@@ -104,6 +109,7 @@ struct H64Options
                             // microcodes do
     int gfxKeepOffscreen;   // 16:9 widescreen: gfxViewportClip off (more than the viewport is shown)
     int gfxOtherModeInit;   // graphics HLE (game profile): each task starts from the microcode's other modes
+    int gfxNoOmInitF3dex2;  // graphics HLE: F3DEX2 tasks keep the previous modes (before 2026-11-22; h64test --no-om-init)
     int gfxNoCopyBack;      // GPU renderer (game profile): frames it drew are never copied back for texture loads
     int gfxS2dex1;          // graphics HLE (game profile): S2DEX 1.05+ in C++ (else the LLE RSP runs it)
     int gfxCopyBackFull;    // GPU renderer (game profile): copy back only images at least 320 pixels wide
@@ -136,6 +142,21 @@ struct H64Options
                             // through the stencil (International Superstar Soccer 64's player shadows)
     int gfxSkipZImage;      // GPU renderer (game profile): rectangles and triangles drawn into a colour image at the depth
                             // image's address are not drawn (Mario Tennis's effect sprites: nothing read them)
+    int gfxSoftSprites;     // GPU renderer (game profile): drawing into 16-bit colour images at most 64 pixels wide done
+                            // by the software RDP with the depth test, depth clears also written to memory, and (with
+                            // gfxSkipZImage) drawing into the depth image's memory done in software instead of skipped
+    int gfxScreenBlend;     // GPU renderer (game profile): 2 cycles (1 - T) * COMBINED + T with T the frame behind the
+                            // pixel (loaded from the colour image) blended by the GPU (Mario Tennis's ball glow)
+    int gfxCopyBackSameSize; // GPU renderer (game profile): a texture load copies a GPU image back only when its texels
+                             // are as big as the image's pixels (StarCraft 64 keeps 8-bit map data in the lower half of
+                             // its 16-bit frames: the GPU picture copied over it garbled the map and crashed the game)
+    int gfxBgWhole;         // graphics HLE + a GPU renderer that takes it (game profile): each S2DEX background
+                            // (G_BG_1CYC, G_BG_COPY) is also described whole to the renderer, which may draw it as one
+                            // picture instead of its strips (StarCraft 64's menus: ~600 strips a frame, 30 VI/s)
+    int gfxFrameReuse;      // GPU renderer (game profile): the game's frames of one size lie in the memory of its frames
+                            // of another size and it keeps data there meanwhile (StarCraft 64: 640x480 menus, 320x240
+                            // missions): a colour image being drawn drops the frame slots it overlaps, and a save state
+                            // takes RDRAM as it is (no GPU frame written to it)
     int gfxViLineStart;     // GPU renderer (game profile): among the frame slots holding the VI origin, the one where it
                             // falls at the start of a line (NBA in the Zone 2000's two frames side by side in one image)
     int viIntrLine0;        // game profile: the VI interrupt fires when a field starts (half-line 0), whatever
@@ -147,6 +168,12 @@ struct H64Options
                             // message queue (0: none); time moves on there (h64_jit.cpp)
     u32 countWaitStep;      // at most this many CPU cycles at a time (0: up to the next event)
     u32 countWaitQueue;     // physical address of the OSMesgQueue polled (0: none), skipped only while empty
+    int libdragonWait;      // recompiler (game profile, libdragon homebrews): libdragon's wait loops (display_get,
+                            // waits on the RSP) are found by their code and treated as countWaitPc loops
+    int rspLazyPiRead;      // game profile (SSF2T 64): CPU reads of PI registers don't let the RSP catch up (it
+                            // does at its slices and other RCP accesses); its PI_STATUS polls then skip to events
+    int dpcMerge;           // game profile (libdragon homebrews): successive DPC batches go to the graphics worker as
+                            // one job (h64_rdp.cpp, run_commands_merged)
     int gfxTallFrame;       // GPU renderer (game profile): colour images as tall as the game's scissor, not 4:3
     int gfxMaskToTile;      // GPU renderer (game profile): a wrapped axis with a mask wider than the tile repeats the tile
     int gfxKeepShown;       // GPU renderer (game profile): a VI origin in no frame slot keeps the frame on screen
@@ -182,7 +209,7 @@ struct H64System
     H64Options options;
 
     u8 *rdram;          // H64_RDRAM_SIZE bytes, N64 byte order
-    u8 spMem[0x2000];   // DMEM (0x0000) + IMEM (0x1000)
+    H64_ALIGN(16) u8 spMem[0x2000];   // DMEM (0x0000) + IMEM (0x1000); 16-byte aligned (RSP recompiler's VMX code)
     u8 pifRam[64];
     H64Rom rom;
     H64SaveMem *save;   // cartridge save memory and Controller Pak (kept across resets)
@@ -198,6 +225,7 @@ struct H64System
     u64 dpCommand[22];   // RDP command being assembled
     u32 dpPendingWords;
     u64 dpCommands;      // statistics: RDP commands executed
+    u64 dpcRuns, dpcSyncRuns; // statistics: DPC_END/unfreeze runs with commands, and those run at once (not deferred)
     struct H64DpcAsync *dpcAsync;   // RDP commands sent through DPC_END, run on the graphics worker (h64_rdp.cpp)
     H64Jit *jit;         // dynamic recompiler (NULL: interpreter)
     struct hle_t *hle;   // RSP task HLE state (allocated at creation)
@@ -247,6 +275,8 @@ struct H64System
     void *aiUser;
     struct H64CheatList *cheats;   // optional (core/cheat/h64_cheat.h, owned by the platform): run at each VI event
     void (*viHook)(H64System *sys);   // optional: called at each VI event, after the cheats (achievements)
+    // optional (test tools): an RSP task the LLE runs starts (1) or the RSP halts (0)
+    void (*rspTaskHook)(H64System *sys, int start);
     void *viUser;
     int cheatButton;               // the GameShark's "GS button" is held (set by the platform; codes 88/89)
 
@@ -260,6 +290,7 @@ struct H64System
     H64CpuSprite cpuSprite[4];
     u32 cpuSpriteNext;
     H64RspDecode rspDecode;
+    struct H64RspJit *rspJit;   // RSP recompiler (NULL: interpreter; h64_rsp_jit.cpp)
 };
 
 // Creates a system for a ROM image (any dump order). Returns 0 or -1.

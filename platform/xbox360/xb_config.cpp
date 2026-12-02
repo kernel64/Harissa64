@@ -51,7 +51,10 @@ void ConfigDefaults(Config *c)
     c->hle = 1;
     c->shotCount = 0;
     c->softRenderer = 0;
+    c->shaderCache = 1;
     c->xenosDebug = 0;
+    c->renderTest[0] = 0;
+    c->renderTestScale = 0;
     c->pauseAt = 0;
     memset(&c->input, 0, sizeof(c->input));
     c->trace = c->traceStep = 0;
@@ -70,6 +73,10 @@ void ConfigDefaults(Config *c)
     c->statusFast = 1;
     c->strict = 0;
     c->superblocks = 1;
+    c->rspLoopSkip = 1;
+    c->dpcMerge = 1;
+    c->rspLazyPi = 1;
+    c->rspJit = 1;
     // The graphics default to the N64 Enhanced preset (xb_menu.cpp: 3-point
     // filter, FXAA, light sharpening; the user's choice for releases).
     c->smooth = 1;
@@ -199,6 +206,10 @@ int ConfigParseFile(Config *c, const char *path)
         else if (!strcmp(line, "statusfast")) c->statusFast = atoi(eq + 1);
         else if (!strcmp(line, "strict")) c->strict = atoi(eq + 1);
         else if (!strcmp(line, "superblocks")) c->superblocks = atoi(eq + 1);
+        else if (!strcmp(line, "rsploopskip")) c->rspLoopSkip = atoi(eq + 1);
+        else if (!strcmp(line, "dpcmerge")) c->dpcMerge = atoi(eq + 1);
+        else if (!strcmp(line, "rsplazypi")) c->rspLazyPi = atoi(eq + 1);
+        else if (!strcmp(line, "rspjit")) c->rspJit = atoi(eq + 1);
         else if (!strcmp(line, "smooth")) c->smooth = atoi(eq + 1);
         else if (!strcmp(line, "resolution")) c->resScale = atoi(eq + 1);
         else if (!strcmp(line, "texfilter")) c->texFilter = atoi(eq + 1);
@@ -223,6 +234,9 @@ int ConfigParseFile(Config *c, const char *path)
         else if (!strcmp(line, "lateparse")) c->lateParse = atoi(eq + 1);
         else if (!strcmp(line, "cpi")) { c->cpi = atoi(eq + 1); c->cpiSet = 1; }
         else if (!strcmp(line, "xenosdebug")) c->xenosDebug = atoi(eq + 1);
+        else if (!strcmp(line, "shadercache")) c->shaderCache = atoi(eq + 1);
+        else if (!strcmp(line, "rendertest")) { strncpy(c->renderTest, eq + 1, sizeof(c->renderTest) - 1); c->renderTest[sizeof(c->renderTest) - 1] = 0; }
+        else if (!strcmp(line, "rendertestscale")) c->renderTestScale = atoi(eq + 1);
         else if (!strcmp(line, "pauseat")) c->pauseAt = (u32)atoi(eq + 1);
         else if (!strcmp(line, "input")) h64_input_script_parse(&c->input, eq + 1);
         else if (!strcmp(line, "tracestep")) c->traceStep = (u32)strtoul(eq + 1, NULL, 10);

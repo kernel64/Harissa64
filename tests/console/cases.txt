@@ -14,3 +14,33 @@ pm_house|Paper Mario (U).zip|pm_house.h64s|6000||60|
 lod_walls|Castlevania - Legacy of Darkness (U).zip|lod_user1.h64s|2300||1080|
 dk64_camera|Donkey Kong 64 (U).zip|dk64_user1.h64s|7451||760|
 browser_art|-|-|0||0|browsersel=Madden NFL 2001 (U).zip;uilang=en
+# Mario Party 3 Winner's Wheel (GitHub issue #32): background strips with ALPHA_CVG_SEL
+i32_mp3|Mario Party 3 (U).zip|i32_mp3_s1.h64s|0||60|
+# Mario Tennis (GitHub issue #32): far line judge (64x64 cut-out drawn in software), ball glow (GPU screen blend)
+i32_tn1|Mario Tennis (U).zip|i32_tennis_s1.h64s|0||60|
+i32_tn2|Mario Tennis (U).zip|i32_tennis_s2.h64s|0||60|
+# GoldenEye 2 players (GitHub issue #33): character portraits (graphics HLE near clipping), both players armed
+i33_gecs|GoldenEye 007 (U).zip|ge_charsel.h64s|0||60|
+i33_gearmed|GoldenEye 007 (U).zip|ge_2p_armed.h64s|0||60|
+# Mario Party 1 (GitHub issue #32): the winner's coins after Face Lift (copy-backs only for loads as wide as the frame)
+i32_mp1|Mario Party (U).zip|i32_mp1_s1.h64s|0||470|
+# Mario Party 2 (E) (GitHub issue #32): Honeycomb Havoc (2.2.0 drew it on black)
+i32_mp2|Mario Party 2 (E).zip|i32_mp2_s1.h64s|0|START@100-106|500|
+# libdragon community ports (arcade emulators, NED): gameplay states made on the PC (merged DPC batches, CI row decode)
+lib_sf2|Street Fighter II Collection.z64|lib_sf2.h64s|0||60|
+lib_tmnt|TMNT Arcade Double Pack.z64|lib_tmnt.h64s|0||60|
+lib_ww|Wild West Two-Pack.z64|lib_ww.h64s|0||60|
+lib_simp|Simpsons Arcade.z64|lib_simp.h64s|0||60|
+lib_xmen|X-Men Arcade.z64|lib_xmen.h64s|0||60|
+lib_wwf|WWF Wrestlefest 64.z64|lib_wwf.h64s|0||60|
+lib_xvsf|xvsf64v1.3.z64|lib_xvsf.h64s|0||60|
+lib_re64|ResidentEvil64 10-31-26 smooth.z64|lib_re64.h64s|0||60|
+lib_ssf2t|SSF2T 64.z64|lib_ssf2t.h64s|0||60|
+# SM64 hacks on F3DEX3 (graphics HLE run_f3dex3)
+f3x_rtyi|SM64 Hack - RTYI Demo 2.z64|f3x_rtyi.h64s|0||60|
+f3x_ma2|SM64 Hack - Mario Adventure 2 HF7.z64|f3x_ma2.h64s|0||60|
+# Star Revenge 4.9: the user's state 1, running then the pause menu
+sr49_run|SM64 Hack - Star Revenge 4.9.z64|sr49_user1.h64s|0|Y=80@60-500,X=40@200-300,A@320-325,START@700-704,START@1000-1004|1100|
+# StarCraft 64: the user's state 1, the Advisor screen (backgrounds drawn whole) then the mission map after START (8-bit map in the 16-bit frames: no copy back)
+sc_advisor|StarCraft 64 (U).zip|sc_user_s1.h64s|0||300|
+sc_map|StarCraft 64 (U).zip|sc_user_s1.h64s|0|START@30-35|600|

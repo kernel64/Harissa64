@@ -7,13 +7,14 @@
 #include "../common/h64_mem.h"
 #include "../common/h64_log.h"
 #include "../hle/h64_hle.h"
+#include "../rsp/h64_rsp_jit.h"
 
 int h64_system_init(H64System *sys, const u8 *romFile, u32 romSize, const H64Options *opt)
 {
     memset(sys, 0, sizeof(*sys));
     if (opt) sys->options = *opt;
     else { sys->options.hleBoot = 1; sys->options.emux = 1; }
-    sys->rdram = (u8 *)h64_big_alloc(H64_RDRAM_SIZE);   // large pages on the Xbox 360
+    sys->rdram = (u8 *)h64_big_alloc(H64_RDRAM_SIZE + H64_RDRAM_SINK);   // large pages on the Xbox 360
     if (!sys->rdram)
         return -1;
     sys->save = (H64SaveMem *)malloc(sizeof(H64SaveMem));
@@ -47,6 +48,7 @@ void h64_system_free(H64System *sys)
     h64_rom_free(&sys->rom);
     h64_rdp_free(sys);
     h64_jit_free(sys);
+    h64_rsp_jit_free(sys);
     if (sys->hle) h64_hle_free(sys->hle);
     sys->hle = 0;
     h64_big_free(sys->rdram);

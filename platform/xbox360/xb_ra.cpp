@@ -409,6 +409,7 @@ static int named_index(const char *code)
 static int unlock_count(u32 game, u32 id, u32 points, const char *code)
 {
     int i, n;
+    if (id >= RA_WARNING_ID) return 0;   // a server notice (older logs may hold some), not an achievement
     for (i = 0; i < s_unlocks; i++)
         if (s_unlockId[i] == id) return 0;
     if (s_unlocks >= RA_MAX_UNLOCKS) return 0;
@@ -491,6 +492,13 @@ static void RC_CCONV on_event(const rc_client_event_t *e, rc_client_t *client)
     switch (e->type)
     {
     case RC_CLIENT_EVENT_ACHIEVEMENT_TRIGGERED:
+        // rcheevos raises the trigger of the server's notices too ("Unsupported
+        // Game Version", "Unknown Emulator"): not an unlock, no toast.
+        if (e->achievement->id >= RA_WARNING_ID)
+        {
+            H64_INFO("[ra] server notice %u: %s", e->achievement->id, e->achievement->title);
+            break;
+        }
         _snprintf(text, sizeof(text) - 1, Tr(T_RA_UNLOCKED), e->achievement->title, (int)e->achievement->points);
         text[sizeof(text) - 1] = 0;
         badge_of(e->achievement, 1, badge);

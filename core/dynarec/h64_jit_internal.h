@@ -9,6 +9,8 @@ struct H64Cpu;
 
 typedef void (*H64JitFn)(H64System *sys);
 
+int h64_jit_count_wait(const u32 *w, u32 pc, u32 *rY, u32 *order, u32 *branch);
+
 struct H64JitBlock
 {
     u32 vpc, paddr;
@@ -19,6 +21,9 @@ struct H64JitBlock
     // 1 = pure loop, 2 = RDRAM poll (load from pollBase + pollOff, size pollSize),
     // 3 = the head of an idle thread's yield loop (options.idleYieldPc),
     // 4 = the head of a loop that waits for Count (options.countWaitPc).
+    // 5 = the head (mfc0 Count) of a Count wait loop (h64_jit_count_wait: rY in
+    // pollBase, order in pollSize, branch kind in pollOff), skipped exactly.
+    // 6 = a PI_STATUS poll (pollBase + pollOff), skipped while the RSP is halted.
     int idle;
     u32 pollBase, pollSize;
     s32 pollOff;

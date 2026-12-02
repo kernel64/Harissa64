@@ -113,10 +113,14 @@ static s32 normalize_dzpix(s32 dz)
 }
 
 // ---- Noise (noise.h) ----
+// `prim` is st->primitives, already counting the primitive being drawn: the
+// seed is its index from 0, as ParaLLEl's primitive_index and Angrylion's
+// primitive_count (incremented after drawing). Found by the render tests:
+// Smash's "?" boxes and Mario Party 3's dithered decals differed from both.
 static void reseed_noise(H64RdpState *st, u32 x, u32 y, u32 prim)
 {
     const u32 P = 1103515245u;
-    u32 s0 = x, s1 = y, s2 = prim, n0, n1, n2, r;
+    u32 s0 = x, s1 = y, s2 = prim - 1, n0, n1, n2, r;
     for (r = 0; r < 3; r++)
     {
         n0 = ((s0 >> 8) ^ s1) * P;
@@ -791,6 +795,21 @@ static H64_INLINE void depth_blend(H64RdpState *st, const Derived *d, Pixel *p, 
         return;
     if ((st->depthBlendFlags & DB_AA) && coverageCount == 0)
         return;
+    if (st->cvgStats)
+    {
+        H64RdpCvgStats *cs = st->cvgStats;
+        int forceBlend = (st->depthBlendFlags & DB_FORCE_BLEND) != 0;
+        cs->pixels++;
+        cs->pixCov[coverageCount > 8 ? 8 : coverageCount < 0 ? 0 : coverageCount]++;
+        if ((st->depthBlendFlags & DB_COLOR_ON_CVG) && !coverageWrap)
+        {
+            cs->cocSuppressed++;
+            if (coverageCount >= 8) cs->cocSuppressedFull++;
+            cs->cocMemCov[memCov & 7]++;
+        }
+        else if (blendEn && !forceBlend) cs->edgeBlend++;
+        else if ((st->depthBlendFlags & DB_AA) && !forceBlend && coverageWrap) cs->unblendedOverflow++;
+    }
     pr = combined[0] & 0xFF; pg = combined[1] & 0xFF; pb = combined[2] & 0xFF; pa = combined[3] & 0xFF;
     if (st->depthBlendFlags & DB_MULTI_CYCLE)
     {
