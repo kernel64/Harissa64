@@ -3153,10 +3153,11 @@ static void bg_1cyc(H64Gfx *g, u32 addr)
     imageX %= imageW * 32;
     imageY %= imageH * 32;
     // The microcode's lines are imageW texels rounded down to 8 bytes apart
-    // (GLideN64 BgRect1CycStripped: D2): Pokemon Puzzle League's 321-texel
-    // pictures came out sheared. Only for the S2DEX 1.x profile games.
+    // (GLideN64 BgRect1CycStripped: D2): Pokemon Puzzle League's and Worms
+    // Armageddon's 321-texel pictures came out sheared. S2DEX 1.x and S2DEX2
+    // alike (the S2DEX2 2.08 LLE stream loads Worms' lines 320 bytes apart).
     strideW = imageW;
-    if (g->sys->options.gfxS2dex1 && (u32)imageW * bpp >= 64) strideW = (s32)(((u32)imageW * bpp / 64) * 64 / bpp);
+    if ((u32)imageW * bpp >= 64) strideW = (s32)(((u32)imageW * bpp / 64) * 64 / bpp);
     // Profile gfxBgWhole: a picture that does not wrap is also described whole.
     int whole = g->sys->options.gfxBgWhole && !flipS && imageX + (s32)(((s64)frameW * scaleW) / 128) <= imageW * 32 &&
                 imageY + (s32)(((s64)frameH * scaleH) / 128) <= imageH * 32;

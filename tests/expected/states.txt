@@ -74,4 +74,5 @@ tennis_replay|render=16F5E683 cpu=68B2FEBF ram=5168994D
 v8_logo|render=155324C1 cpu=3B48A461 ram=1B403A16
 v8_quest|render=254FDE65 cpu=338DFF6A ram=D3FB9B93
 v8_race|render=C98129B2 cpu=BBAEF152 ram=03206453
+worms_menu|render=FF2B53B9 cpu=7B5288E7 ram=3B9831D1
 yoshi_level|render=147D3A4C cpu=B53E3086 ram=AB8219E6
