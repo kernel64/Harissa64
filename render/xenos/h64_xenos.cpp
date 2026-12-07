@@ -86,6 +86,8 @@ struct FbSlot
     int cleanSnap;          // they went into the RDRAM snapshot of job cleanGen only (not RDRAM)
     u32 cleanGen;
     u32 lastUse;
+    int wide;          // last drawn in 16:9 widescreen (wsMain): the game's 4:3 picture is the middle 3/4
+    int pillar;        // 16:9 smart pillarbox: drawn as 4:3 across the target, shown 4:3 with side bars
 };
 
 // A texture load kept for replay (resolve_loads).
@@ -146,6 +148,33 @@ struct Xenos
     int viGamma;                // the VI's gamma bit at this present (VI_CONTROL bit 3)
     int aspect;                 // 0 4:3, 1 16:9 widescreen (wider 3D), 2 16:9 stretched
     int wsMain;                 // 16:9 widescreen applies to the current colour image (select_framebuffer)
+    int vpValid;                // 16:9: the HLE sent the viewport of the next triangles (H64Renderer.viewport)
+    float vpX0, vpX1;           // its horizontal extent, N64 pixels
+    // 16:9 Smart HUD (hud 0, docs-local/widescreen_plan.md phase 2): the 2D
+    // elements drawn into the main image this frame, and the groups they
+    // formed in the previous frame with the side each group is anchored to.
+    int hud;                    // 0 anchored to the sides (Smart HUD), 1 gathered in the centre, 2 stretched
+    // 16:9 smart pillarbox (docs-local/widescreen_plan.md phase 3): a frame
+    // whose backdrop is a full-screen 2D picture (prerendered rooms, CPU-written
+    // pictures, movies) is drawn 4:3 so 3D and picture line up, and shown 4:3
+    // with ambient sides (pillar 0), black sides (1), or not at all (2: widened
+    // as other frames).
+    int pillarMode;
+    int wsCand;                 // the current colour image is the one 16:9 applies to (ws_on)
+    float frameBdRows;          // N64 lines of this frame covered by full-width 2D pictures
+    int frameNarrowed;          // this frame drew something with the 16:9 mapping already
+    int pillarHold;             // frames the pillarbox stays on without a backdrop (hysteresis)
+    int shownPillar;            // the frame shown at the last present was pillarboxed
+    IDirect3DPixelShader9 *psAmbient;
+    struct HudBox { float x0, x1, y0, y1, L, R; };
+    struct HudGroup { float x0, x1, y0, y1, L, R; int anchor; };
+    enum { HUD_BOXES = 320, HUD_GROUPS = 96 };
+    HudBox hudBox[HUD_BOXES];
+    int hudN;
+    HudGroup hudGroup[HUD_GROUPS];
+    int hudGN;
+    int hudSlot;                // the main image the boxes were drawn into
+    u32 hudPresents;            // presents since the groups were last made
     std::map<int, IDirect3DPixelShader9 *> psDisplay;   // display pass variants, compiled on use
     IDirect3DTexture9 *dummy;
     IDirect3DTexture9 *cpuFb[2];
@@ -545,6 +574,20 @@ static const char s_psMixSource[] =
     "sampler t0 : register(s0);\n"
     "sampler t1 : register(s1);\n"
     "float4 main(float4 col : COLOR0, float4 tc : TEXCOORD0) : COLOR { return (tex2D(t0, tc.xy) + tex2D(t1, tc.xy)) * 0.5; }\n";
+
+// 16:9 pillarbox sides: the picture's edge columns, blurred (5 x 5 taps
+// prm.xy apart, inside lim) and darkened (prm.z).
+static const char s_psAmbientSource[] =
+    "sampler t0 : register(s0);\n"
+    "float4 prm : register(c0);\n"
+    "float4 lim : register(c1);\n"
+    "float4 main(float4 col : COLOR0, float4 tc : TEXCOORD0) : COLOR {\n"
+    "  float3 s = 0;\n"
+    "  for (int i = -2; i <= 2; i++)\n"
+    "    for (int j = -2; j <= 2; j++)\n"
+    "      s += tex2D(t0, clamp(tc.xy + float2(i, j) * prm.xy, lim.xy, lim.zw)).rgb;\n"
+    "  return float4(s * (prm.z / 25.0), 1.0);\n"
+    "}\n";
 
 static const char s_psCopySource[] =
     "sampler t0 : register(s0);\n"
@@ -2294,7 +2337,7 @@ static u32 display_quad(Xenos *x, const ViGeom *g, float ox, float oy, float uPe
     q->bw = (float)d.Width;
     q->bh = (float)d.Height;
     h = q->bh;
-    w = x->aspect ? q->bw : q->bh * 4.0f / 3.0f;
+    w = x->aspect && !x->shownPillar ? q->bw : q->bh * 4.0f / 3.0f;   // a pillarboxed frame is shown 4:3
     if (w > q->bw) { w = q->bw; h = q->bw * 3.0f / 4.0f; }
     // The player's calibration (GitHub issue #11): size and position.
     w *= x->zoom / 100.0f;
@@ -2355,6 +2398,20 @@ static void draw_display(Xenos *x, IDirect3DTexture9 *tex, const ViGeom *g, floa
     c[0] = u0; c[1] = v0; c[2] = c[3] = 0;
     x->dev->SetPixelShaderConstantF(3, c, 1);
     draw_textured_uv(x, ps, tex, u0, v0, u1, v1, px0, py0, pw, ph, bw, bh);
+    if (x->shownPillar && x->pillarMode == 0 && x->psAmbient && px0 > 1.0f)
+    {
+        // Ambient sides: the outer 1/12 of the picture on each side, spread
+        // over the bar, blurred and at 40 % brightness.
+        float du = (u1 - u0) / 12.0f, stepU = (u1 - u0) / 64.0f, stepV = (v1 - v0) / 48.0f;
+        c[0] = stepU; c[1] = stepV; c[2] = 0.4f * (x->viGamma ? 0.5f : 1.0f); c[3] = 0;
+        x->dev->SetPixelShaderConstantF(0, c, 1);
+        c[0] = u0; c[1] = v0; c[2] = u0 + du; c[3] = v1;
+        x->dev->SetPixelShaderConstantF(1, c, 1);
+        draw_textured_uv(x, x->psAmbient, tex, u0, v0, u0 + du, v1, 0.0f, py0, px0, ph, bw, bh);
+        c[0] = u1 - du; c[1] = v0; c[2] = u1; c[3] = v1;
+        x->dev->SetPixelShaderConstantF(1, c, 1);
+        draw_textured_uv(x, x->psAmbient, tex, u1 - du, v0, u1, v1, px0 + pw, py0, bw - (px0 + pw), ph, bw, bh);
+    }
 }
 
 // 16:9 widescreen: N64 x coordinates of the 3D and of the small 2D elements
@@ -2374,7 +2431,213 @@ static float ws_x(const Xenos *x, float px, float fbw)
 // Wide enough to stay full width in 16:9 widescreen.
 static int ws_wide(float w, float fbw) { return w >= fbw * 0.9f; }
 
+static float ws_edge(const Xenos *x, float e, float fbw, float tol);
+
+// ---- 16:9 Smart HUD (docs-local/widescreen_plan.md, phase 2). A 2D element
+// keeps its proportions (3/4 of its width on the stretched picture) and is
+// anchored to the left side, the centre or the right side of its region (the
+// scissor: the screen, or a split screen's view), as a 16:9 game places its
+// HUD. Elements are anchored as groups (overlapping or close boxes: a line of
+// text, a framed panel), so a group never comes apart; the groups are made at
+// the end of each frame and the next frame's elements take their group's side
+// (one frame late for a new element, decided alone until then). GLideN64 and
+// RT64 (without game patches) gather the whole HUD in the centre (hud 1).
+static int hud_side(float c, float L, float R)
+{
+    float f = (c - L) / (R - L);
+    return f < 0.34f ? 0 : f > 0.66f ? 2 : 1;
+}
+
+static int hud_same_region(float L, float R, float L2, float R2)
+{
+    return L - L2 < 1.0f && L2 - L < 1.0f && R - R2 < 1.0f && R2 - R < 1.0f;
+}
+
+// The groups of the frame that ended (single-linkage over boxes at most 6
+// pixels apart across, 3 down), each anchored by where its box lies; a group
+// close to a boundary keeps the side the previous frame's group there had.
+static void hud_make_groups(Xenos *x)
+{
+    int parent[Xenos::HUD_BOXES], i, j, k, n = x->hudN, gn = 0;
+    Xenos::HudGroup old[Xenos::HUD_GROUPS], *g;
+    int oldN = x->hudGN;
+    if (!n) { x->hudPresents = 0; return; }
+    memcpy(old, x->hudGroup, sizeof(old[0]) * oldN);
+    for (i = 0; i < n; i++) parent[i] = i;
+    for (i = 0; i < n; i++)
+    {
+        const Xenos::HudBox *a = &x->hudBox[i];
+        for (j = i + 1; j < n; j++)
+        {
+            const Xenos::HudBox *b = &x->hudBox[j];
+            int ra, rb;
+            if (b->x0 > a->x1 + 6.0f || a->x0 > b->x1 + 6.0f || b->y0 > a->y1 + 3.0f || a->y0 > b->y1 + 3.0f) continue;
+            if (!hud_same_region(a->L, a->R, b->L, b->R)) continue;
+            ra = i; while (parent[ra] != ra) ra = parent[ra];
+            rb = j; while (parent[rb] != rb) rb = parent[rb];
+            if (ra != rb) parent[rb] = ra;
+        }
+    }
+    for (i = 0; i < n; i++)
+    {
+        int r = i;
+        const Xenos::HudBox *b = &x->hudBox[i];
+        while (parent[r] != r) r = parent[r];
+        for (k = 0; k < gn; k++)
+            if ((int)x->hudGroup[k].anchor == -1 - r) break;   // anchor holds -1 - root while building
+        if (k == gn)
+        {
+            if (gn == Xenos::HUD_GROUPS) continue;
+            g = &x->hudGroup[gn++];
+            g->x0 = b->x0; g->x1 = b->x1; g->y0 = b->y0; g->y1 = b->y1; g->L = b->L; g->R = b->R;
+            g->anchor = -1 - r;
+            continue;
+        }
+        g = &x->hudGroup[k];
+        if (b->x0 < g->x0) g->x0 = b->x0;
+        if (b->x1 > g->x1) g->x1 = b->x1;
+        if (b->y0 < g->y0) g->y0 = b->y0;
+        if (b->y1 > g->y1) g->y1 = b->y1;
+    }
+    for (k = 0; k < gn; k++)
+    {
+        float c, f;
+        int side;
+        g = &x->hudGroup[k];
+        c = (g->x0 + g->x1) * 0.5f;
+        side = hud_side(c, g->L, g->R);
+        if (g->x1 - g->x0 > (g->R - g->L) * 0.6f) side = 1;   // a wide panel (dialog box): centred
+        f = (c - g->L) / (g->R - g->L);
+        if ((f > 0.28f && f < 0.40f) || (f > 0.60f && f < 0.72f))
+        {
+            // Near a boundary: the side of an overlapping group of the frame before.
+            for (i = 0; i < oldN; i++)
+                if (hud_same_region(old[i].L, old[i].R, g->L, g->R) && old[i].x0 <= g->x1 && g->x0 <= old[i].x1 &&
+                    old[i].y0 <= g->y1 && g->y0 <= old[i].y1)
+                {
+                    side = old[i].anchor;
+                    break;
+                }
+        }
+        g->anchor = side;
+    }
+    x->hudGN = gn;
+    x->hudN = 0;
+    x->hudPresents = 0;
+}
+
+// The x mapping (x * a + b) of a 2D element (N64 pixels: x0..x1, y0..y1) in
+// the current image; records it for the next frame's groups.
+static void ws_2d_map(Xenos *x, float x0, float x1, float y0, float y1, float fbw, float *a, float *b)
+{
+    const H64RdpState *st = x->st;
+    float L = 0.0f, R = fbw, L2, R2, cx, cy;
+    int side = -1, i, best = -1;
+    float bestArea = 0.0f;
+    if (!x->wsMain || x->hud == 2) { *a = 1.0f; *b = 0.0f; return; }
+    *a = 0.75f;
+    x->frameNarrowed = 1;
+    if (x->hud == 1 || x->sys->options.gfxWsHudCentre) { *b = fbw * 0.125f; return; }
+    if (st->scissorXhi)
+    {
+        L = (float)(st->scissorXlo >> 2);
+        R = (float)(st->scissorXhi >> 2);
+        if (L < 0.0f) L = 0.0f;
+        if (R > fbw) R = fbw;
+        if (R - L < 8.0f) { L = 0.0f; R = fbw; }
+    }
+    L2 = ws_edge(x, L, fbw, 1.0f);
+    R2 = ws_edge(x, R, fbw, 1.0f);
+    cx = (x0 + x1) * 0.5f;
+    cy = (y0 + y1) * 0.5f;
+    for (i = 0; i < x->hudGN; i++)
+    {
+        const Xenos::HudGroup *g = &x->hudGroup[i];
+        float area;
+        if (cx < g->x0 - 6.0f || cx > g->x1 + 6.0f || cy < g->y0 - 3.0f || cy > g->y1 + 3.0f) continue;
+        if (!hud_same_region(g->L, g->R, L, R)) continue;
+        area = (g->x1 - g->x0) * (g->y1 - g->y0);
+        if (best < 0 || area < bestArea) { best = i; bestArea = area; }
+    }
+    if (best >= 0) side = x->hudGroup[best].anchor;
+    else
+    {
+        side = hud_side(cx, L, R);
+        if (x1 - x0 > (R - L) * 0.6f) side = 1;
+    }
+    x->frameNarrowed = 1;
+    if (side == 0) *b = L2 - L * 0.75f;
+    else if (side == 2) *b = R2 - R * 0.75f;
+    else *b = (L2 + R2) * 0.5f - (L + R) * 0.5f * 0.75f;
+    if (x->hudN < Xenos::HUD_BOXES)
+    {
+        Xenos::HudBox *h = &x->hudBox[x->hudN++];
+        h->x0 = x0; h->x1 = x1; h->y0 = y0; h->y1 = y1; h->L = L; h->R = R;
+    }
+}
+
+// 16:9: where an edge of a region (viewport, scissor) goes. One on a side of
+// the image stays there (the region reaches the side of the 16:9 screen),
+// any other moves as ws_x: a split screen's halves and quarters fill 16:9,
+// a small window stays proportioned (docs-local/widescreen_plan.md, phase 1).
+static float ws_edge(const Xenos *x, float e, float fbw, float tol)
+{
+    if (!x->wsMain || e <= tol || e >= fbw - tol) return e;
+    return ws_x(x, e, fbw);
+}
+
+// 16:9: the x mapping (x * a + b) of a perspective triangle drawn through the
+// viewport the HLE sent: the view keeps its proportions around its own centre
+// (the centre of its region once the region's edges are placed by ws_edge),
+// and shows more of the scene at its sides. A full-width viewport gives ws_x.
+static void ws_view_map(const Xenos *x, float fbw, float *a, float *b)
+{
+    float m, m2;
+    // Not narrowed when the game's widescreen patch made its projection 16:9 (gfxWsNative).
+    if (!x->wsMain || x->sys->options.gfxWsNative) { *a = 1.0f; *b = 0.0f; return; }
+    *a = 0.75f;
+    if (!x->vpValid) { *b = fbw * 0.125f; return; }   // ws_x: around the image's centre
+    m = (x->vpX0 + x->vpX1) * 0.5f;
+    m2 = (ws_edge(x, x->vpX0, fbw, 1.0f) + ws_edge(x, x->vpX1, fbw, 1.0f)) * 0.5f;
+    *b = m2 - m * 0.75f;
+}
+
 static int vi_geometry(const u32 *v, ViGeom *g);
+
+// ---- 16:9 smart pillarbox (docs-local/widescreen_plan.md, phase 3). A frame
+// of the main image that full-width 2D pictures cover (90 % of its lines:
+// prerendered rooms drawn as strips or S2DEX backgrounds, a picture the CPU
+// wrote and Xenos uploaded) before anything was drawn with the 16:9 mapping
+// switches to 4:3 drawing at once (the backdrop stays as drawn: full-width
+// elements are the same in both), and stays so for the next frames while
+// backdrops come (pillarHold). The VI then shows it 4:3 with ambient or
+// black sides. Not with the game's own 16:9 patch (gfxWsNative).
+static int pillar_allowed(const Xenos *x)
+{
+    return x->pillarMode != 2 && !x->sys->options.gfxWsNative;
+}
+
+static void pillar_check(Xenos *x, float fbh)
+{
+    if (!x->wsCand || x->frameBdRows < fbh * 0.9f) return;
+    x->pillarHold = 8;
+    if (!x->wsMain || x->frameNarrowed || !pillar_allowed(x) || x->curSlot < 0) return;
+    x->wsMain = 0;
+    x->fb[x->curSlot].wide = 0;
+    x->fb[x->curSlot].pillar = 1;
+    x->stateDirty = 1;   // the scissor goes back to 4:3
+}
+
+static void hud_make_groups(Xenos *x);
+
+// The end of a frame of the main image (a new main image, or a few presents).
+static void ws_frame_end(Xenos *x)
+{
+    if (x->pillarHold > 0 && x->frameBdRows <= 0.0f) x->pillarHold--;
+    x->frameBdRows = 0.0f;
+    x->frameNarrowed = 0;
+    hud_make_groups(x);
+}
 
 // Whether 16:9 widescreen applies to the current colour image: one at least
 // 98 % as wide as the picture the VI scans.
@@ -2448,7 +2711,8 @@ static void select_framebuffer(Xenos *x)
     u32 addr = x->st->colorAddr & 0xFFFFFF, i;
     int best = -1, ramFresh, fresh = -1;
     FbSlot *s;
-    x->wsMain = ws_on(x);
+    x->wsCand = ws_on(x);
+    x->wsMain = x->wsCand && !(x->pillarHold > 0 && pillar_allowed(x));
     // Resident Evil 2 (profile gfxRdramCopy) copies its background into the
     // frame's memory through a wider image, then draws in the frame: the
     // frame starts from that memory, not from what the GPU last drew there.
@@ -2559,6 +2823,21 @@ static void select_framebuffer(Xenos *x)
     s->bytes = s->fmt == FB_RGBA8888 ? 4 : (s->fmt == FB_RGBA5551 || s->fmt == FB_IA88) ? 2 : 1;
     s->lastUse = ++x->useCounter;
     x->curSlot = best;
+    // Smart HUD: a new main image is a new frame; the last one's 2D elements become groups.
+    if (x->wsCand && best != x->hudSlot)
+    {
+        ws_frame_end(x);
+        x->hudSlot = best;
+    }
+    x->wsMain = x->wsCand && !(x->pillarHold > 0 && pillar_allowed(x));
+    s->wide = x->wsMain;
+    s->pillar = x->wsCand && !x->wsMain;
+    if (x->wsCand && (ramFresh || fresh >= 0))
+    {
+        // A picture from memory under the whole frame (Resident Evil 2's rooms, CPU-drawn screens).
+        x->frameBdRows = (float)s->height;
+        pillar_check(x, (float)s->height);
+    }
     // Profile gfxFrameReuse (StarCraft 64): the frames of its other screen
     // size lie in this image's memory. Their slots are dropped: nothing of
     // them is there any more, and they were shown by the VI (the mission's
@@ -2641,6 +2920,13 @@ static void copy_back_rows(Xenos *x, int slot, u32 r0, u32 r1)
         x->dev->SetDepthStencilSurface(NULL);
         x->targetBound = 0;     // the N64 target is bound again (its EDRAM content kept) at the next draw
         x->stateDirty = 1;
+        // 16:9 widescreen: the game reads back the picture it drew, the
+        // middle 3/4 of the wide frame (as GLideN64's ColorBufferToRDRAM);
+        // the whole width came back squeezed, with the sides in it.
+        if (s->wide)
+            draw_textured_uv(x, x->psCopy, s->tex, x->uMax * 0.125f, 0.0f, x->uMax * 0.875f, x->vMax, 0.0f, 0.0f, (float)w,
+                             (float)h, (float)RB_WIDTH, (float)RB_HEIGHT);
+        else
         draw_textured(x, s->tex, x->uMax, x->vMax, 0.0f, 0.0f, (float)w, (float)h, (float)RB_WIDTH, (float)RB_HEIGHT);
         r.x1 = 0; r.y1 = (LONG)y1; r.x2 = (LONG)wa; r.y2 = (LONG)y2;   // 32x8-aligned
         dp.x = 0; dp.y = (LONG)y1;
@@ -2683,7 +2969,8 @@ static void copy_back_rows(Xenos *x, int slot, u32 r0, u32 r1)
         {
             u32 a = s->addr + (y * w + xx) * s->bytes;
             if (a + s->bytes > H64_RDRAM_SIZE) break;
-            store_pixel(snap ? snap + a : ram + a, s->fmt, src[xx * x->rtW / w], x->sys->options.gfxCopyBackAlpha);
+            u32 sx = s->wide ? x->rtW / 8 + xx * (x->rtW * 3 / 4) / w : xx * x->rtW / w;   // 16:9: the middle 3/4
+            store_pixel(snap ? snap + a : ram + a, s->fmt, src[sx], x->sys->options.gfxCopyBackAlpha);
         }
     }
     }
@@ -2987,8 +3274,10 @@ static void set_scissor(Xenos *x, float sx, float sy)
     note_drawn(x, (x->st->scissorYhi + 3) >> 2);
     if (!ws_wide(xhi - xlo, fbw) && !(x->sys->options.gfxWsBorder && xlo <= 16 && xhi >= fbw - 16))
     {
-        xlo = ws_x(x, xlo, fbw);
-        xhi = ws_x(x, xhi, fbw);
+        // An edge on a side of the image stays there (a split screen's
+        // views reach the sides of the 16:9 screen), the others move.
+        xlo = ws_edge(x, xlo, fbw, 1.0f);
+        xhi = ws_edge(x, xhi, fbw, 1.0f);
     }
     r.left = (LONG)(xlo * sx);
     r.top = (LONG)((x->st->scissorYlo >> 2) * sy);
@@ -3489,6 +3778,7 @@ static void xenos_triangle(void *user, const H64RenderVertex *a, const H64Render
     const H64RdpTile *t0 = &st->tiles[tile & 7], *t1 = &st->tiles[tile1_of(x, tile)];
     XVtx *q;
     int i, persp = (st->rasterFlags & RS_PERSPECTIVE) != 0, wsFull;
+    float wsA, wsB;   // 16:9: x mapping (x * wsA + wsB) when not full width
     // Profile gfxSoftSprites: the small 16-bit images are drawn in software
     // (xenos_rdp), triangles too. Not the triangles into the depth image's
     // memory: Mario Tennis draws big ones there in some shots (up to 90000
@@ -3563,6 +3853,8 @@ static void xenos_triangle(void *user, const H64RenderVertex *a, const H64Render
     }
     v[0] = a; v[1] = b; v[2] = c;
     wsFull = 1;
+    wsA = 1.0f;
+    wsB = 0.0f;
     if (x->wsMain)
     {
         // 16:9 widescreen: a triangle from one screen edge exactly to the
@@ -3573,6 +3865,15 @@ static void xenos_triangle(void *user, const H64RenderVertex *a, const H64Render
         int flat = v[0]->invw == 1.0f && v[1]->invw == 1.0f && v[2]->invw == 1.0f;
         for (i = 1; i < 3; i++) { if (v[i]->x < lo) lo = v[i]->x; if (v[i]->x > hi) hi = v[i]->x; }
         wsFull = (lo > -0.6f && lo < 0.6f && hi > fbw - 0.6f && hi < fbw + 0.6f) || (flat && ws_wide(hi - lo, fbw));
+        // Perspective: through its viewport (split screens); flat (2D): Smart HUD.
+        if (flat)
+        {
+            float ylo = v[0]->y, yhi = v[0]->y;
+            for (i = 1; i < 3; i++) { if (v[i]->y < ylo) ylo = v[i]->y; if (v[i]->y > yhi) yhi = v[i]->y; }
+            if (!wsFull) ws_2d_map(x, lo, hi, ylo, yhi, fbw, &wsA, &wsB);
+        }
+        else ws_view_map(x, fbw, &wsA, &wsB);
+        if (wsA != 1.0f) x->frameNarrowed = 1;
     }
     // The RDP evaluates a triangle's attributes at each pixel's top-left
     // corner, the GPU at its centre: each attribute plane (s/w, t/w, 1/w and
@@ -3623,7 +3924,7 @@ static void xenos_triangle(void *user, const H64RenderVertex *a, const H64Render
         float w = 1.0f / (m + dm);   // 1 without perspective (dm is 0 then)
         float vs = (v[i]->s * m + ds) * w, vt = (v[i]->t * m + dt) * w;
         float z = st->usePrimDepth ? (float)(st->primDepth >> 16) : v[i]->z;
-        q[i].x = wsFull ? v[i]->x : ws_x(x, v[i]->x, (float)(st->colorWidth ? st->colorWidth : 320));
+        q[i].x = wsFull ? v[i]->x : v[i]->x * wsA + wsB;
         q[i].y = v[i]->y;
         q[i].z = z / 32767.0f;
         q[i].w = persp ? w : 1.0f;
@@ -3682,11 +3983,17 @@ static void fill_rect(Xenos *x, const u32 *w)
     D3DRECT r;
     u32 zRow = 0;   // a depth fill through an image that starts zRow lines into the depth image
     float fx1 = (float)(xl >> 2), fx2 = (float)((xh >> 2) + 1);
+    // 16:9 pillarbox: a clear of most of the main image starts the frame's backdrop count again.
+    if (x->wsCand && ws_wide(fx2 - fx1, fbw) && (float)((yh >> 2) + 1) - (float)(yl >> 2) >= fbh * 0.7f &&
+        (st->colorAddr & 0xFFFFFF) != (st->depthAddr & 0xFFFFFF))
+        x->frameBdRows = 0.0f;
     // Full width, or (profile gfxWsBorder) touching an edge: in place.
     if (!ws_wide(fx2 - fx1, fbw) && !(x->sys->options.gfxWsBorder && ((xl >> 2) == 0 || fx2 >= fbw)))
     {
-        fx1 = ws_x(x, fx1, fbw);
-        fx2 = ws_x(x, fx2, fbw);
+        float ha, hb;
+        ws_2d_map(x, fx1, fx2, (float)(yl >> 2), (float)((yh >> 2) + 1), fbw, &ha, &hb);
+        fx1 = fx1 * ha + hb;
+        fx2 = fx2 * ha + hb;
     }
     r.x1 = (LONG)(fx1 * sx);
     r.y1 = (LONG)((yl >> 2) * sy);
@@ -3752,8 +4059,10 @@ static void fill_rect(Xenos *x, const u32 *w)
             fx1 = cx1; fx2 = cx2;
             if (!ws_wide(fx2 - fx1, fbw) && !(x->sys->options.gfxWsBorder && (cx1 <= 0.0f || fx2 >= fbw)))
             {
-                fx1 = ws_x(x, fx1, fbw);
-                fx2 = ws_x(x, fx2, fbw);
+                float ha, hb;
+                ws_2d_map(x, fx1, fx2, (float)cy1, (float)cy2, fbw, &ha, &hb);
+                fx1 = fx1 * ha + hb;
+                fx2 = fx2 * ha + hb;
             }
             r.x1 = (LONG)(fx1 * sx);
             r.x2 = (LONG)(fx2 * sx);
@@ -3986,6 +4295,7 @@ static float point_rect_shift(float start, float step, float count)
 static void tex_rect(Xenos *x, const u32 *w, int flip)
 {
     int fullWidth = 0;   // set below: a rectangle across the whole image (a background) stays full width
+    float hudA = 1.0f, hudB = 0.0f;   // 16:9: x mapping of a narrower one (Smart HUD)
     const H64RdpState *st = x->st;
     int copy = (st->rasterFlags & RS_COPY) != 0;
     u32 tile = (w[1] >> 24) & 7;
@@ -4089,6 +4399,21 @@ static void tex_rect(Xenos *x, const u32 *w, int flip)
         }
     }
     fullWidth = ws_wide(xh - xl, (float)(st->colorWidth ? st->colorWidth : 320));
+    if (fullWidth && x->wsCand && (st->colorAddr & 0xFFFFFF) != (st->depthAddr & 0xFFFFFF))
+    {
+        // 16:9 pillarbox: a textured one adds to the frame's backdrop; an
+        // untextured one (a 1/2-cycle fill rectangle: no texture steps) over
+        // most of the image is a clear.
+        float fbh = (float)fb_height(x, st->colorWidth);
+        if (w[3])
+        {
+            x->frameBdRows += yh - yl;
+            pillar_check(x, fbh);
+        }
+        else if (yh - yl >= fbh * 0.7f)
+            x->frameBdRows = 0.0f;
+    }
+    if (!fullWidth) ws_2d_map(x, xl, xh, yl, yh, (float)(st->colorWidth ? st->colorWidth : 320), &hudA, &hudB);
     {
         // Point sampled (as bind_texture decides): keep each pixel on the N64's texel.
         int linear = !copy && (st->rasterFlags & RS_SAMPLE_QUAD) && x->texFilter != 2 && t0->fmt != 1 &&
@@ -4114,7 +4439,7 @@ static void tex_rect(Xenos *x, const u32 *w, int flip)
         float ss, tt;
         if (flip) { ss = s + (py - yl - 0.5f) * dsdx * 32.0f; tt = t + (px - xl - 0.5f) * dtdy * 32.0f; }
         else { ss = s + ds * 32.0f; tt = t + dt * 32.0f; }
-        q[i].x = fullWidth ? px : ws_x(x, px, (float)(st->colorWidth ? st->colorWidth : 320));
+        q[i].x = fullWidth ? px : px * hudA + hudB;
         q[i].y = py;
         q[i].z = z;
         q[i].w = 1.0f;
@@ -4174,6 +4499,11 @@ static void xenos_reset(void *user)
     x->zCopyLo = x->zCopyHi = 0;
     x->curSlot = -1;
     x->edramOwner = -1;
+    x->hudN = x->hudGN = 0;
+    x->hudSlot = -1;
+    x->pillarHold = 0;
+    x->frameBdRows = 0.0f;
+    x->frameNarrowed = 0;
     x->edramDepthAddr = 0xFFFFFFFFu;
     x->shownSlot = -1;
     x->targetBound = 0;
@@ -4438,6 +4768,15 @@ static int bg_whole(Xenos *x, const H64RenderBg *bg)
     x->stateDirty = 1;
     x->stats.bgWhole++;
     return 1;
+}
+
+// 16:9 widescreen: the viewport of the next HLE triangles (render/api.h).
+static void xenos_viewport(void *user, float x0, float x1)
+{
+    Xenos *x = (Xenos *)user;
+    x->vpValid = x1 > x0;
+    x->vpX0 = x0;
+    x->vpX1 = x1;
 }
 
 static void xenos_background(void *user, const H64RenderBg *bg)
@@ -4823,6 +5162,8 @@ static void show_rdram_frame(Xenos *x, const u32 *vi, u32 origin, u32 width, int
     ViGeom g;
     IDirect3DTexture9 *tex = upload_rdram(x, origin, width, bpp32);
     if (!tex) return;
+    // A picture the CPU wrote (movies): 4:3 with pillarbox sides in 16:9.
+    x->shownPillar = x->aspect == 1 && x->pillarMode != 2;
     // The upload starts at the origin: no offset.
     draw_display(x, tex, vi_geometry(vi, &g) ? &g : NULL, 0.0f, 0.0f, 1.0f / RT_WIDTH, 1.0f / RT_HEIGHT, width, h);
     x->shown = tex;
@@ -4932,6 +5273,8 @@ void h64_xenos_present_vi(H64Renderer *r, const u32 *vi)
     Xenos *x = X(r);
     flush_batch(x);
     x->stateDirty = 1;
+    // Smart HUD: a game drawing every frame into the same image makes its groups every few presents.
+    if (++x->hudPresents >= 3) ws_frame_end(x);
     u32 origin = vi[1] & 0xFFFFFF, width = vi[2] & 0xFFF, type = vi[0] & 3, i;
     x->viGamma = (vi[0] & 8) != 0;
     int found = -1;
@@ -5075,6 +5418,7 @@ void h64_xenos_present_vi(H64Renderer *r, const u32 *vi)
             g.sy1 *= k;
         }
         if (haveGeom && g.serrate) oy = (float)((u32)oy & ~1u);   // interlaced: both fields are in the image
+        x->shownPillar = fs->pillar && x->aspect == 1;
         draw_display(x, fs->showFront && fs->front ? fs->front : fs->tex, haveGeom ? &g : NULL, ox, oy,
                      x->uMax / (fs->width ? fs->width : 320), x->vMax / (fs->height ? fs->height : 240), fs->width, fs->height);
         if (x->sys->options.gfxCpuSprites && fs->bytes == 2) cpu_sprite_overlay(x, vi, origin, width);
@@ -5179,6 +5523,17 @@ H64Renderer *h64_xenos_create(H64System *sys, IDirect3DDevice9 *dev)
     x->api.triangle = xenos_triangle;
     x->api.reset = xenos_reset;
     x->api.background = xenos_background;
+    x->api.viewport = xenos_viewport;
+    x->vpValid = 0;
+    x->vpX0 = x->vpX1 = 0.0f;
+    x->hud = 0;
+    x->hudN = x->hudGN = 0;
+    x->hudSlot = -1;
+    x->hudPresents = 0;
+    x->pillarMode = 0;
+    x->wsCand = x->frameNarrowed = x->pillarHold = x->shownPillar = 0;
+    x->frameBdRows = 0.0f;
+    for (i = 0; i < FB_SLOTS; i++) x->fb[i].pillar = x->fb[i].wide = 0;
     x->bgTex = NULL;
     x->bgSkip = 0;
     x->sys = sys;
@@ -5285,6 +5640,7 @@ H64Renderer *h64_xenos_create(H64System *sys, IDirect3DDevice9 *dev)
     dev->CreateVertexDeclaration(decl, &x->decl);
     x->vs = compile_vs(dev, s_vsSource);
     x->psCopy = compile_ps(dev, s_psCopySource);
+    x->psAmbient = compile_ps(dev, s_psAmbientSource);
     x->psMix = compile_ps(dev, s_psMixSource);
     x->deflicker = x->dfCur = x->dfValid = 0;
     x->dfTex[0] = x->dfTex[1] = NULL;
@@ -5400,6 +5756,7 @@ void h64_xenos_free(H64Renderer *r)
     if (x->psDepthUp) x->psDepthUp->Release();
     if (x->dummy) x->dummy->Release();
     if (x->psCopy) x->psCopy->Release();
+    if (x->psAmbient) x->psAmbient->Release();
     if (x->psFill) x->psFill->Release();
     if (x->psFallback) x->psFallback->Release();
     if (x->psSmooth) x->psSmooth->Release();
@@ -5582,7 +5939,14 @@ int h64_xenos_save_frame(H64Renderer *r, const char *path)
         memset(row, 0, rowBytes);
         for (xx = 0; xx < w; xx++)
         {
-            u32 c = src[xx];
+            u32 c;
+            if (x->shownPillar)
+            {
+                // Pillarboxed: the 4:3 picture in the middle 3/4, as shown (sides black here).
+                if (xx < w / 8 || xx >= w - w / 8) continue;
+                c = src[(xx - w / 8) * 4 / 3];
+            }
+            else c = src[xx];
             row[xx * 3] = (u8)c;
             row[xx * 3 + 1] = (u8)(c >> 8);
             row[xx * 3 + 2] = (u8)(c >> 16);
@@ -5629,6 +5993,8 @@ void h64_xenos_set_options(H64Renderer *r, const H64XenosOptions *o)
     x->offsetY = o->offsetY;
     if (o->aspect != x->aspect) x->stateDirty = 1;   // the scissor moves in widescreen
     x->aspect = o->aspect < 0 || o->aspect > 2 ? 0 : o->aspect;
+    x->hud = o->hud < 0 || o->hud > 2 ? 0 : o->hud;
+    x->pillarMode = o->pillar < 0 || o->pillar > 2 ? 0 : o->pillar;
     if (o->texFilter != x->texFilter)
     {
         x->texFilter = o->texFilter < 0 || o->texFilter > 2 ? 1 : o->texFilter;

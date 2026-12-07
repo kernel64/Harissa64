@@ -275,6 +275,9 @@ int main(int argc, char **argv)
         case 0x48:   // HLE triangle (h64_rtdump.h): the RDP command after it is drawn
             for (int k = 0; k < 33; k++) if (!rd(f, a)) { eof = true; break; }
             break;
+        case 0x49:   // viewport (16:9 recordings, h64_rtdump.h): nothing for the RDP
+            if (!rd(f, a) || !rd(f, b)) eof = true;
+            break;
         case 2:
             if (!rd(f, a) || !rd(f, b) || b > 64) { fprintf(stderr, "bad command record\n"); return 1; }
             words.resize(b ? b : 1);

@@ -331,7 +331,9 @@ enum { H64_GX_SOFT_TINY = 1,    // options.gfxSoftTiny
        H64_GX_SCREEN_BLEND = 4096,    // options.gfxScreenBlend
        H64_GX_COPY_BACK_SAME_SIZE = 8192,    // options.gfxCopyBackSameSize
        H64_GX_BG_WHOLE = 16384,              // options.gfxBgWhole
-       H64_GX_FRAME_REUSE = 32768 };         // options.gfxFrameReuse
+       H64_GX_FRAME_REUSE = 32768,           // options.gfxFrameReuse
+       H64_GX_WS_HUD_CENTRE = 65536,         // options.gfxWsHudCentre
+       H64_GX_WS_AUTO = 131072 };            // options.gfxWsAuto
 struct GameExtra { const char *code; u32 extra; };
 static const GameExtra s_extras[] = {
     // Each character's shaded palette is drawn into a 16x1 image, then loaded
@@ -339,6 +341,17 @@ static const GameExtra s_extras[] = {
     // it back (~10 a frame; Peach's castle in the prologue ran at ~20 VI/s).
     // The software RDP draws them in memory instead: nothing to copy back.
     { "NMQ", H64_GX_SOFT_TINY },
+    // 16:9: the radar's backing is a 3D object in front of the camera, which
+    // stays with the scene while Smart HUD moved the radar ring to the right
+    // edge (console, rs_user): the 2D stays gathered in the centre.
+    { "NRS", H64_GX_WS_HUD_CENTRE },
+    // 16:9: the automatic guPerspective patch (h64_ws_auto_new) gives the game
+    // a 16:9 projection (it culls with it: nothing missing at the sides);
+    // checked on the host (2-player views, Kokiri forest). Ocarina of Time
+    // versions with an entry in the built-in table use that one first.
+    { "NGE", H64_GX_WS_AUTO },
+    { "CZL", H64_GX_WS_AUTO },
+    { "NZL", H64_GX_WS_AUTO },
     // Racers near the camera are drawn into 64x64 images first (filled with
     // a transparent colour, alpha bit 0), then shown as cut-out textures:
     // fills wrote alpha 1 and copy-backs forced it, black squares around them.
@@ -373,7 +386,8 @@ static const GameExtra s_extras[] = {
     // Each player's shadow: his silhouette drawn on the pitch as depth only,
     // then a dark quad as a decal (Z mode 3) over it. The GPU's decal test
     // only had the near side: the whole quad showed as a dark rectangle.
-    { "NJP", H64_GX_DECAL_STENCIL },
+    // + 16:9: the automatic guPerspective patch (h64_ws_auto_new; checked on a match state).
+    { "NJP", H64_GX_DECAL_STENCIL | H64_GX_WS_AUTO },
     // Stacked Deck: each card's shadow lies just under the card in Z mode
     // XLU; the depth bias that keeps OoT's paths on the ground brought the
     // shadows over the cards (dark cards; issue #23).
@@ -460,6 +474,8 @@ void h64_apply_game_profile(H64System *sys)
     sys->options.gfxCopyBackSameSize = (extra & H64_GX_COPY_BACK_SAME_SIZE) != 0;
     sys->options.gfxBgWhole = (extra & H64_GX_BG_WHOLE) != 0;
     sys->options.gfxFrameReuse = (extra & H64_GX_FRAME_REUSE) != 0;
+    sys->options.gfxWsHudCentre = (extra & H64_GX_WS_HUD_CENTRE) != 0;
+    sys->options.gfxWsAuto = (extra & H64_GX_WS_AUTO) != 0;
     // Star Revenge 4.9 (an SM64 hack, game code NSM like SM64 itself): ~40000
     // vertices and 18000 triangles a frame, the CPU waited ~15 ms a frame for
     // the display list's parse (41 VI/s on the user's state). Its lists live

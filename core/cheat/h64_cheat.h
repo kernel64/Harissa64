@@ -17,7 +17,8 @@
 // plain writes replaced (as mupen64plus does).
 //
 // h64_cheat_frame runs the active cheats once a frame (the VI event); with no
-// active cheat it does nothing.
+// active cheat it does nothing. It also runs sys->wsPatch, the game's 16:9
+// widescreen patch (h64_ws_patch_new), which is not one of the player's cheats.
 #ifndef H64_CHEAT_H
 #define H64_CHEAT_H
 
@@ -65,5 +66,13 @@ void h64_cheat_run(H64CheatList *list, const H64CheatMem *mem, int gsButton);
 // The same on a machine's RDRAM (sys->cheats; recompiled code over a patched
 // address is dropped).
 void h64_cheat_frame(H64System *sys);
+// The game's 16:9 widescreen patch from the built-in table (h64_wsdb.inc:
+// Project64's Enhancements), turned on; NULL when the table has none for this
+// cartridge. The caller owns it (sys->wsPatch).
+H64CheatList *h64_ws_patch_new(u32 crc1, u32 crc2, u8 country);
+// Automatic 16:9 (experimental): libultra's guPerspective found in RDRAM and
+// rewritten to ask for a projection 4/3 as wide; NULL when not found. Set
+// sys->wsAuto = 1 instead of calling it: h64_cheat_frame builds it at VI 30.
+H64CheatList *h64_ws_auto_new(H64System *sys);
 
 #endif

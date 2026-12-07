@@ -666,6 +666,7 @@ static void FreeSystem(H64System *sys)
     if (!sys) return;
     XbRaGameEnd(sys);
     if (sys->cheats) { h64_cheat_free(sys->cheats); sys->cheats = NULL; }
+    if (sys->wsPatch) { h64_cheat_free(sys->wsPatch); sys->wsPatch = NULL; }
     h64_system_free(sys);
     free(sys);
 }
@@ -741,6 +742,26 @@ static void ApplyGraphics(H64System *sys, H64Renderer *renderer, const Config *c
     // resolution, for games widescreen does not suit.
     int aspect = c->stretch ? 2 : c->resScale == 4 ? 1 : 0;
     sys->options.gfxKeepOffscreen = aspect == 1;
+    {
+        // The game's own 16:9 patch (core/cheat/h64_wsdb.inc: Project64's
+        // Enhancements), when the table has one for this cartridge: the game
+        // then projects its 3D in 16:9 (wider view, nothing missing at the
+        // sides) and the renderer stops narrowing it (gfxWsNative). Off with
+        // achievements (memory patches), and in 4:3 (turned off, its writes undone).
+        // Without a table entry: the automatic guPerspective patch (made at
+        // VI 30 by the core) for the games whose profile says it is right,
+        // or any game with ini wsauto=1 (experimental; wsauto=0 never).
+        int want = aspect == 1 && c->wsPatch && !c->achievements;
+        if (want && !sys->wsPatch && !sys->wsAuto)
+        {
+            sys->wsPatch = h64_ws_patch_new(sys->rom.crc1, sys->rom.crc2, sys->rom.region);
+            if (!sys->wsPatch && (c->wsAuto == 1 || (c->wsAuto < 0 && sys->options.gfxWsAuto))) sys->wsAuto = 1;
+            H64_INFO("[ws] widescreen patch: %s", sys->wsPatch ? "on" : sys->wsAuto ? "automatic" : "none for this cartridge");
+        }
+        if (!want && sys->wsAuto == 1) sys->wsAuto = 0;   // not made yet: not wanted any more
+        if (sys->wsPatch) h64_cheat_set(sys->wsPatch, 0, want ? 1 : 0);
+        sys->options.gfxWsNative = sys->wsPatch && want;
+    }
     if (!renderer) return;
     o.scale = c->resScale;
     o.texFilter = c->texFilter;
@@ -755,6 +776,8 @@ static void ApplyGraphics(H64System *sys, H64Renderer *renderer, const Config *c
     o.offsetX = c->offsetX;
     o.offsetY = c->offsetY;
     o.aspect = aspect;
+    o.hud = c->hud;
+    o.pillar = c->pillar;
     o.hdTextures = c->hdTextures;
     h64_xenos_set_options(renderer, &o);
     if (c->hdTextures && !c->softRenderer)
@@ -2095,7 +2118,7 @@ int __cdecl main()
     else if (cfg.renderTest[0] && dev)
     {
         // Render tests: scenes drawn by Xenos, images written next to them (xb_rtest.h), then the dashboard.
-        XbRenderTest(dev, cfg.renderTest, cfg.renderTestScale, cfg.xenosDebug);
+        XbRenderTest(dev, cfg.renderTest, cfg.renderTestScale, cfg.xenosDebug, cfg.renderTestWs);
     }
     else if (dev)
     {

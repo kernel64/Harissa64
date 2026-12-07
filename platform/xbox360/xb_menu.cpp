@@ -197,7 +197,7 @@ void UiMenuNavigate(UiMenu *m, WORD down)
 // (s_item[]), so a page holds any rows in any order.
 enum { PG_MAIN = 0, PG_PICTURE, PG_EFFECTS, PG_INTERFACE, PG_ADVANCED, PG_ACH, PG_COUNT };
 enum { IT_BACK = 0, IT_PICTURE, IT_EFFECTS, IT_CONTROLS, IT_INTERFACE, IT_ADVANCED, IT_SAVE_ALL, IT_SAVE_GAME,
-       IT_RES, IT_STRETCH, IT_BRIGHT, IT_ZOOM, IT_POSX, IT_POSY,                                  // Picture
+       IT_RES, IT_STRETCH, IT_HUD, IT_WSPATCH, IT_PILLAR, IT_BRIGHT, IT_ZOOM, IT_POSX, IT_POSY,   // Picture
        IT_PRESET, IT_FILTER, IT_HD, IT_SMOOTH, IT_SHARPEN, IT_BLUR, IT_SCREEN, IT_DEFLICKER,      // Effects
        IT_LANGUAGE, IT_FPS, IT_ART, IT_ART_ALL,                                                   // Interface
        IT_CPU, IT_HLE, IT_AUDIO, IT_VSYNC,                                                        // Advanced
@@ -289,6 +289,19 @@ static void settings_values(UiMenu *m, const Config *c)
         case IT_SCREEN: sprintf(v, "< %s >", scr[c->screen < 0 || c->screen > 5 ? 0 : c->screen]); break;
         case IT_BRIGHT: sprintf(v, "< %s >", br[c->brightness < 0 || c->brightness > 2 ? 0 : c->brightness]); break;
         case IT_STRETCH: sprintf(v, "< %s >", onoff(c->stretch)); break;
+        case IT_WSPATCH: sprintf(v, "< %s >", onoff(c->wsPatch)); break;
+        case IT_PILLAR:
+        {
+            static const int pillarText[3] = { T_PILLAR_SOFT, T_PILLAR_BLACK, T_PILLAR_OFF };
+            sprintf(v, "< %s >", Tr(pillarText[c->pillar < 0 || c->pillar > 2 ? 0 : c->pillar]));
+            break;
+        }
+        case IT_HUD:
+        {
+            static const int hudText[3] = { T_HUD_EDGES, T_HUD_CENTRE, T_HUD_STRETCHED };
+            sprintf(v, "< %s >", Tr(hudText[c->hud < 0 || c->hud > 2 ? 0 : c->hud]));
+            break;
+        }
         case IT_VSYNC: sprintf(v, "< %s >", c->vsync == 2 ? Tr(T_VSYNC_STRICT) : onoff(c->vsync)); break;
         case IT_DEFLICKER: sprintf(v, "< %s >", onoff(c->deflicker)); break;
         case IT_ZOOM: sprintf(v, "< %d%% >", c->zoom); break;
@@ -346,6 +359,9 @@ static void settings_page(UiMenu *m, const Config *c, int page)
     case PG_PICTURE:   // what the picture is and where it sits
         row(m, IT_RES, T_RESOLUTION);
         row(m, IT_STRETCH, T_STRETCH);
+        row(m, IT_HUD, T_HUD_POS);
+        row(m, IT_WSPATCH, T_WS_PATCH);
+        row(m, IT_PILLAR, T_PILLAR);
         row(m, IT_BRIGHT, T_BRIGHTNESS);
         row(m, IT_ZOOM, T_PIC_SIZE);
         row(m, IT_POSX, T_PIC_LR);
@@ -949,6 +965,9 @@ int SettingsInput(UiMenu *m, Config *c, int perGame, WORD down)
     case IT_SCREEN: c->screen = (c->screen + dir + 6) % 6; break;
     case IT_BRIGHT: c->brightness = (c->brightness + dir + 3) % 3; break;
     case IT_STRETCH: c->stretch = !c->stretch; break;
+    case IT_WSPATCH: c->wsPatch = !c->wsPatch; break;
+    case IT_PILLAR: c->pillar = ((c->pillar < 0 || c->pillar > 2 ? 0 : c->pillar) + dir + 3) % 3; break;
+    case IT_HUD: c->hud = ((c->hud < 0 || c->hud > 2 ? 0 : c->hud) + dir + 3) % 3; break;
     case IT_VSYNC: c->vsync = ((c->vsync < 0 || c->vsync > 2 ? 0 : c->vsync) + dir + 3) % 3; break;   // off, on (adaptive), strict
     case IT_DEFLICKER: c->deflicker = !c->deflicker; break;
     case IT_ZOOM: c->zoom += dir * 2; if (c->zoom < 80) c->zoom = 80; if (c->zoom > 140) c->zoom = 140; break;

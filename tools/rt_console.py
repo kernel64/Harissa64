@@ -75,11 +75,17 @@ def prepare(a):
     shutil.copyfile(XEX, os.path.join(a.out, 'default.xex'))
     with open(os.path.join(a.out, 'harissa64v2.ini'), 'w', newline='\r\n') as f:
         f.write('uilang=en\nupdatecheck=0\nrendertest=game:\\cases\nrendertestscale=%d\n' % a.scale)
+    if a.ws:
+        with open(os.path.join(a.out, 'harissa64v2.ini'), 'a', newline='\r\n') as f:
+            f.write('rendertestws=1\n')
     n = 0
     for name, p in scenes(a.corpus, a.only):
         d = os.path.join(a.out, 'cases', name)
         os.makedirs(d, exist_ok=True)
         shutil.copyfile(p, os.path.join(d, 'scene.rdp'))
+        mark = os.path.join(os.path.dirname(p), 'wsnative.txt')   # tools/ws_check.py record --ws-patch
+        if os.path.exists(mark):
+            shutil.copyfile(mark, os.path.join(d, 'wsnative.txt'))
         code = game_code(name)
         if code:   # the console player applies that game's profile
             open(os.path.join(d, 'game.txt'), 'w').write(code)
@@ -134,7 +140,7 @@ def run_console(a):
                 con.put(open(p, 'rb').read(), rel)
                 sent += 1
     for rel in sizes:   # results of an earlier run
-        if os.path.basename(rel).startswith('xenos_f') or rel == 'harissa64v2.log':
+        if is_result(rel) or rel == 'harissa64v2.log':
             con.delete(rel)
     print('uploaded %d files' % sent, flush=True)
     con.xb('xbreboot.exe', cfg['xdir'] + '\\default.xex')
@@ -157,12 +163,18 @@ def run_console(a):
     open(os.path.join(a.back, 'harissa64v2.log'), 'wb').write(log)
     n = 0
     for rel in remote_sizes():
-        if os.path.basename(rel).startswith('xenos_f'):
+        if is_result(rel):
             p = os.path.join(a.back, rel.replace('/', os.sep))
             os.makedirs(os.path.dirname(p), exist_ok=True)
             open(p, 'wb').write(con.get(rel))
             n += 1
     print('fetched %d images; %s' % (n, [l for l in log.decode('utf-8', 'replace').splitlines() if 'done' in l][-1:]), flush=True)
+
+
+def is_result(rel):
+    """What the console player writes: copy-back images, or the 16:9 checks' BMPs."""
+    b = os.path.basename(rel)
+    return b.startswith('xenos_f') or (b.startswith('ws') and b.endswith('.bmp'))
 
 
 def img_to_rdram(img, out_rdram, out_cover):
@@ -225,6 +237,7 @@ def main():
     p.add_argument('out')
     p.add_argument('--only', action='append', default=[])
     p.add_argument('--scale', type=int, default=0, help='0: automatic (from the widest image)')
+    p.add_argument('--ws', action='store_true', help='16:9 checks: each scene 4:3 and 16:9, BMPs (tools/ws_check.py)')
     r = sub.add_parser('run', help='FTP upload of OUT, xbreboot launch, wait, fetch the images into BACK')
     r.add_argument('out')
     r.add_argument('back')

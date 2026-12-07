@@ -75,4 +75,8 @@ v8_logo|render=155324C1 cpu=3B48A461 ram=1B403A16
 v8_quest|render=254FDE65 cpu=338DFF6A ram=D3FB9B93
 v8_race|render=C98129B2 cpu=BBAEF152 ram=03206453
 worms_menu|render=FF2B53B9 cpu=7B5288E7 ram=3B9831D1
+ws_mk64_1p|render=6968C8A1 cpu=30F03293 ram=FD1E0564
+ws_mk64_4p|render=62667A00 cpu=6135FBF3 ram=364C6C8D
+ws_oot_pause|render=C2BF8013 cpu=2508076B ram=7F654CF6
+ws_sm64|render=BCF621B5 cpu=D9B82AC2 ram=0D400798
 yoshi_level|render=147D3A4C cpu=B53E3086 ram=AB8219E6

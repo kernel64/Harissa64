@@ -51,6 +51,7 @@ u32 h64_rtscene_max_color_width(const u8 *data, u32 size)
         }
         else if (cmd == 3) { if (!rd(&s, &a) || !rd(&s, &b)) break; }
         else if (cmd == H64_RT_REC_HLE_TRIANGLE) { if (s.pos + 33 * 4 > size) break; s.pos += 33 * 4; }
+        else if (cmd == H64_RT_REC_VIEWPORT) { if (!rd(&s, &a) || !rd(&s, &b)) break; }
         else if (cmd != 4 && cmd != 5 && cmd != 7 && cmd != 9) break;
     }
     return best;
@@ -131,6 +132,10 @@ int h64_rtscene_play_frame(H64RtScene *s, H64System *sys, H64Renderer *r)
         case 3:   // VI register
             if (!rd(s, &a) || !rd(s, &b)) return bad(s);
             if (a < 14) sys->vi.regs[a] = b;
+            break;
+        case H64_RT_REC_VIEWPORT:
+            if (!rd(s, &a) || !rd(s, &b)) return bad(s);
+            if (r && r->viewport) r->viewport(r->user, as_float(a), as_float(b));
             break;
         case 4:
             s->frame++;

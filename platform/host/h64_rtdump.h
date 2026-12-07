@@ -26,6 +26,10 @@ struct H64System;
 struct H64RenderVertex;
 
 #define H64_RT_HLE_TRIANGLE 0x48u
+// Record 0x49: the viewport of the HLE triangles that follow, x0 and x1 as
+// float bit patterns (16:9 widescreen recordings only, --keep-offscreen;
+// render/api.h H64Renderer.viewport). Renderers without widescreen skip it.
+#define H64_RT_VIEWPORT 0x49u
 
 // Recording (h64test --rdp-dump FIRST:COUNT:FILE). The hooks are called for
 // every command and triangle a GPU renderer receives, from the start of the
@@ -34,6 +38,7 @@ int h64_rtdump_open(const char *path, u32 first, u32 count);
 void h64_rtdump_rdp(H64System *sys, const u64 *words, u32 n);
 void h64_rtdump_triangle(H64System *sys, const H64RenderVertex *a, const H64RenderVertex *b,
                          const H64RenderVertex *c, u32 flags, u32 tile, u32 levels);
+void h64_rtdump_viewport(H64System *sys, float x0, float x1);
 void h64_rtdump_vi(H64System *sys);   // at each VI event
 int h64_rtdump_active(void);          // 1 while recording or before it starts
 void h64_rtdump_close(void);

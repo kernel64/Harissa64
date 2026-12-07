@@ -85,3 +85,7 @@ sc_brief|StarCraft 64 (U).zip|sc_user2_s1.h64s|120|
 sc_brief_map|StarCraft 64 (U).zip|sc_user2_s1.h64s|600|START@30-35
 sc_mission2|StarCraft 64 (U).zip|sc_mission2.h64s|120|
 worms_menu|Worms - Armageddon (U) (M3).zip|worms_menu.h64s|120|
+ws_sm64|Super Mario 64 (U).zip|ws_sm64.h64s|120|
+ws_mk64_1p|Mario Kart 64 (U).zip|ws_mk64_1p.h64s|120|
+ws_mk64_4p|Mario Kart 64 (U).zip|ws_mk64_4p.h64s|120|
+ws_oot_pause|Legend of Zelda The - Ocarina of Time.zip|ws_oot_pause.h64s|120|

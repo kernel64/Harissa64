@@ -20,6 +20,7 @@
 // then breaks the run.
 static struct { u32 index, total; char name[64]; } s_prog;
 static int s_debug;   // xenosdebug= for every scene
+static int s_hud;     // rendertestws=2: the 16:9 pictures with the HUD gathered in the centre (H64XenosOptions.hud 1)
 
 static void Progress(IDirect3DDevice9 *dev, const char *status)
 {
@@ -100,7 +101,8 @@ static int WriteImages(const char *path, const u8 *rdram, const u32 *addr, const
     return 0;
 }
 
-static int RunCase(IDirect3DDevice9 *dev, const char *dir, const char *name, int scale)
+// ws: 0 copy backs (.img); 1 the shown frame in 4:3 (ws43_f<N>.bmp); 2 in 16:9 (ws169_f<N>.bmp).
+static int RunCase(IDirect3DDevice9 *dev, const char *dir, const char *name, int scale, int ws)
 {
     char path[512];
     u8 *data;
@@ -141,7 +143,8 @@ static int RunCase(IDirect3DDevice9 *dev, const char *dir, const char *name, int
     if (r && s_debug) h64_xenos_set_debug(r, s_debug);   // ini xenosdebug= (diagnosis)
     if (!r) { H64_ERROR("[rtest] %s: no renderer", name); h64_rdp_free(sys); free(sys->rdram); free(sys); free(data); return 0; }
     memset(&o, 0, sizeof(o));
-    if (scale >= 1 && scale <= 3) o.scale = scale;
+    if (ws) o.scale = ws == 2 ? 4 : 3;   // 1280x720 16:9 / 960x720 4:3: the same pixels per N64 pixel in the centre
+    else if (scale >= 1 && scale <= 3) o.scale = scale;
     else
     {
         // Automatic: one GPU pixel per N64 pixel at least (320 wide per step);
@@ -151,6 +154,20 @@ static int RunCase(IDirect3DDevice9 *dev, const char *dir, const char *name, int
     }
     o.texFilter = 0;   // the N64's 3-point filter, as the RDP
     o.zoom = 100;
+    o.aspect = ws == 2 ? 1 : 0;
+    o.hud = s_hud;
+    {
+        // A scene recorded with the game's 16:9 patch (tools/ws_check.py record
+        // --ws-patch writes wsnative.txt): its 3D is 16:9 already.
+        u32 n = 0;
+        u8 *mark;
+        _snprintf(path, sizeof(path), "%s\\%s\\wsnative.txt", dir, name);
+        path[sizeof(path) - 1] = 0;
+        mark = ReadAll(path, &n);
+        sys->options.gfxWsNative = mark && ws == 2;
+        free(mark);
+    }
+    sys->options.gfxKeepOffscreen = ws == 2;
     h64_xenos_set_options(r, &o);
     sys->renderer = r;
     // Warm-up: the whole scene once, nothing written. A scene starts in the
@@ -168,7 +185,14 @@ static int RunCase(IDirect3DDevice9 *dev, const char *dir, const char *name, int
         // The present resolves the image being drawn; a copy back reads only
         // resolved images (before it, the file held the previous frame's).
         h64_xenos_present_vi(r, sys->vi.regs);
-        if (sc.commands != lastCommands)
+        if (ws && sc.commands != lastCommands)
+        {
+            _snprintf(path, sizeof(path), "%s\\%s\\%s_f%u.bmp", dir, name, ws == 2 ? "ws169" : "ws43", f);
+            path[sizeof(path) - 1] = 0;
+            if (!h64_xenos_save_frame(r, path)) written++;
+            lastCommands = sc.commands;
+        }
+        else if (sc.commands != lastCommands)
         {
             u32 addr[16], bytes[16], n;
             n = h64_xenos_copy_back_all(r, addr, bytes, 16);
@@ -194,9 +218,10 @@ static int RunCase(IDirect3DDevice9 *dev, const char *dir, const char *name, int
     return 1;
 }
 
-int XbRenderTest(IDirect3DDevice9 *dev, const char *folder, int scale, int debug)
+int XbRenderTest(IDirect3DDevice9 *dev, const char *folder, int scale, int debug, int ws)
 {
     s_debug = debug;
+    s_hud = ws == 2 ? 1 : 0;
     char pattern[300];
     WIN32_FIND_DATAA fd;
     HANDLE f;
@@ -219,7 +244,13 @@ int XbRenderTest(IDirect3DDevice9 *dev, const char *folder, int scale, int debug
             s_prog.index++;
             strncpy(s_prog.name, fd.cFileName, sizeof(s_prog.name) - 1);
             Progress(dev, "Drawing the scene with the Xenos renderer and reading the pictures back");
-            cases += RunCase(dev, folder, fd.cFileName, scale);
+            if (ws)
+            {
+                RunCase(dev, folder, fd.cFileName, scale, 1);
+                cases += RunCase(dev, folder, fd.cFileName, scale, 2);
+            }
+            else
+                cases += RunCase(dev, folder, fd.cFileName, scale, 0);
         }
     } while (FindNextFileA(f, &fd));
     FindClose(f);

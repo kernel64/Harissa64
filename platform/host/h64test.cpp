@@ -500,6 +500,14 @@ static void null_triangle(void *user, const H64RenderVertex *a, const H64RenderV
     hash_word(flags); hash_word(tile); hash_word(levels);
     s_nullTris++;
 }
+static void null_viewport(void *user, float x0, float x1)
+{
+    u32 b0, b1;
+    memcpy(&b0, &x0, 4);
+    memcpy(&b1, &x1, 4);
+    h64_rtdump_viewport((H64System *)user, x0, x1);
+    hash_word(0x49u); hash_word(b0); hash_word(b1);   // only sent in 16:9 (--keep-offscreen)
+}
 static H64Renderer s_nullRenderer;
 // --rdp-dump-soft: records while the software RDP draws (diagnosis: RDRAM
 // changes then include what the RDP drew, so a replay is not independent).
@@ -516,6 +524,7 @@ static void rec_triangle(void *user, const H64RenderVertex *a, const H64RenderVe
     h64_rtdump_triangle((H64System *)user, a, b, c, flags, tile, levels);
     h64_rdp_command((H64System *)user, w, n);
 }
+static void h64_rtdump_viewport_cb(void *user, float x0, float x1) { h64_rtdump_viewport((H64System *)user, x0, x1); }
 static int s_recSoft;
 static const char *s_gfxCheckDir;   // --hle-gfx-check DIR
 
@@ -602,6 +611,7 @@ static int run_rom(const char *path, int argc, char **argv, int first)
     int profileInfo = 0, renderHash = 0, inputAfterLoad = 0; u32 moreFrames = 0;
     u32 rdpLogFrame = 0, peekVa = 0;
     const char *cheatFile = NULL, *cheatOn[16];
+    int wsPatch = 0;
     int cheatOnCount = 0, cheatList = 0;
     const char *raTrigger[8];
     int raCount = 0, raHash = 0;
@@ -631,6 +641,8 @@ static int run_rom(const char *path, int argc, char **argv, int first)
         else if (!strcmp(argv[i], "--watch-pc") && i + 1 < argc) watchPc = (u32)strtoul(argv[++i], 0, 16);
         else if (!strcmp(argv[i], "--gfx-cost-log")) gfxCostLog = 1;
         else if (!strcmp(argv[i], "--keep-offscreen")) keepOffscreen = 1;
+        else if (!strcmp(argv[i], "--ws-patch")) keepOffscreen = wsPatch = 1;   // 16:9 with the game's widescreen patch
+        else if (!strcmp(argv[i], "--ws-auto")) keepOffscreen = wsPatch = 2;    // 16:9 with the automatic guPerspective patch
         else if (!strcmp(argv[i], "--no-profile")) noProfile = 1;
         else if (!strcmp(argv[i], "--no-om-init")) noOmInit = 1;
         else if (!strcmp(argv[i], "--profile-info")) profileInfo = 1;
@@ -912,6 +924,21 @@ static int run_rom(const char *path, int argc, char **argv, int first)
         return 0;
     }
     sys->options.gfxKeepOffscreen = keepOffscreen;
+    if (wsPatch == 2)
+    {
+        // --ws-auto: the automatic patch (h64_ws_auto_new), built at VI 30.
+        sys->wsAuto = 1;
+        printf("[ws] automatic 16:9 asked\n");
+    }
+    else if (wsPatch)
+    {
+        // --ws-patch: the built-in 16:9 patch (core/cheat/h64_wsdb.inc), as the
+        // Xbox front end applies it in widescreen; the 4:3 picture h64test
+        // draws then shows the wider scene squeezed.
+        sys->wsPatch = h64_ws_patch_new(sys->rom.crc1, sys->rom.crc2, sys->rom.region);
+        sys->options.gfxWsNative = sys->wsPatch != NULL;
+        printf("[ws] widescreen patch: %s\n", sys->wsPatch ? "on" : "none for this cartridge");
+    }
     sys->options.rdpLogFrame = rdpLogFrame;
     sys->padMask = padCount >= 1 && padCount <= 4 ? (1u << padCount) - 1u : 1u;   // --pads N: ports 1..N plugged in
     sys->options.gfxTiming = gfxTiming;
@@ -946,6 +973,7 @@ static int run_rom(const char *path, int argc, char **argv, int first)
         s_nullRenderer.user = sys;
         s_nullRenderer.rdp = rec_rdp;
         s_nullRenderer.triangle = rec_triangle;
+        s_nullRenderer.viewport = h64_rtdump_viewport_cb;
         sys->renderer = &s_nullRenderer;
     }
     else if (nullRenderer)
@@ -953,6 +981,7 @@ static int run_rom(const char *path, int argc, char **argv, int first)
         s_nullRenderer.user = sys;
         s_nullRenderer.rdp = null_rdp;
         s_nullRenderer.triangle = null_triangle;
+        s_nullRenderer.viewport = null_viewport;
         sys->renderer = &s_nullRenderer;
         sys->options.rdpStateOnly = 1;
     }

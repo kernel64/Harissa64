@@ -145,7 +145,8 @@ private:
 struct GfxOp
 {
     u32 kind;    // 0: RDP command (words[index..index+count)), 1: triangle tris[index], 2: background
-                 // (H64RenderBg in words[index..index+count), count 0: its end; profile gfxBgWhole)
+                 // (H64RenderBg in words[index..index+count), count 0: its end; profile gfxBgWhole),
+                 // 3: viewport (words[index]: x0, x1 as float bits; 16:9 widescreen only)
     u32 index, count;
 };
 
@@ -193,6 +194,7 @@ struct H64Gfx
     u32 amOrg, amScale0, amScale1; // F3DAM: G_TEXTURE's w1, G_MW_FOG offsets 0x0C and 0x10 (see load_vertices)
     float vscale[4], vtrans[4];
     u32 vpGen;
+    u32 vpSent;                    // 16:9 widescreen: the vpGen whose viewport the renderer has (0: none this task)
     // Per-task profiling sums, added to sys->prof once a task (written per
     // triangle and vertex, sys->prof's lines bounced between the CPU cores).
     u64 pTri, pNtri, pVtx, pNvtx, pNlight;               // changes with the viewport (GfxVtx.projGen)
@@ -570,13 +572,38 @@ static inline void copy_rv(H64RenderVertex *o, const H64RenderVertex *i)
     o->s = i->s; o->t = i->t;
 }
 
+// 16:9 widescreen (gfxKeepOffscreen): the viewport's horizontal extent, in
+// screen pixels, before the triangles drawn through it, so that the renderer
+// widens each view around its own centre (split screens). x0 = x1 = 0: none
+// set. Not sent in 4:3: what a 4:3 renderer receives stays the same.
+static void out_viewport(H64Gfx *g)
+{
+    u32 index = g->words.size(), b0, b1;
+    float half = g->vscale[0] < 0 ? -g->vscale[0] : g->vscale[0];
+    float x0 = g->vtrans[0] - half, x1 = g->vtrans[0] + half;
+    u64 *d = g->words.add(1);
+    GfxOp *op = g->ops.add(1);
+    if (!d || !op) { g->abort = 1; return; }
+    memcpy(&b0, &x0, 4);
+    memcpy(&b1, &x1, 4);
+    *d = ((u64)b0 << 32) | b1;
+    op->kind = 3;
+    op->index = index;
+    op->count = 1;
+    g->vpSent = g->vpGen;
+}
+
 // A new triangle at the end of the lists (vertices to fill in).
 static GfxTri *new_tri(H64Gfx *g, u32 flags)
 {
     static GfxTri s_dummy;   // out of memory: written, never sent (the task aborts)
-    u32 n = g->tris.size();
-    GfxTri *t = g->tris.add(1);
-    GfxOp *op = g->ops.add(1);
+    u32 n;
+    GfxTri *t;
+    GfxOp *op;
+    if (g->vpSent != g->vpGen && g->sys->options.gfxKeepOffscreen) out_viewport(g);
+    n = g->tris.size();
+    t = g->tris.add(1);
+    op = g->ops.add(1);
     if (!t || !op) { g->abort = 1; return &s_dummy; }
     g->fbCandOther++;
     t->flags = flags;
@@ -1128,7 +1155,7 @@ static void load_vertices_plain(H64Gfx *g, const float m[4][4], float ldir[][3],
     GfxVtx *v = &g->vtx[v0], *end = v + n;
     const float texS = g->texScaleS, texT = g->texScaleT, fogMul = g->fogMul, fogOff = g->fogOff, cr = g->clipRatio;
     const float vs0 = g->vscale[0], vs1 = g->vscale[1], vs2 = g->vscale[2], vt0 = g->vtrans[0], vt1 = g->vtrans[1], vt2 = g->vtrans[2];
-    const float xc = g->sys->options.gfxKeepOffscreen ? 0.75f : 1.0f;   // 16:9 widescreen: see the general loop
+    const float xc = g->sys->options.gfxKeepOffscreen && !g->sys->options.gfxWsNative ? 0.75f : 1.0f;   // 16:9 widescreen: see the general loop
     const float m00 = m[0][0], m01 = m[0][1], m02 = m[0][2], m03 = m[0][3], m10 = m[1][0], m11 = m[1][1], m12 = m[1][2], m13 = m[1][3];
     const float m20 = m[2][0], m21 = m[2][1], m22 = m[2][2], m23 = m[2][3], m30 = m[3][0], m31 = m[3][1], m32 = m[3][2], m33 = m[3][3];
     const int fog = (gm & GM_FOG) != 0, noNear = g->uc->noNear, f3x = g->uc->f3x;
@@ -1323,7 +1350,7 @@ static void load_vertices_body(H64Gfx *g, u32 phys, u32 n, u32 v0, int fmt)
             gg = rdf8(g, c + 1);
             b = rdf8(g, c + 2);
         }
-        const float xc = g->sys->options.gfxKeepOffscreen ? 0.75f : 1.0f;   // 16:9 widescreen: see the clip tests
+        const float xc = g->sys->options.gfxKeepOffscreen && !g->sys->options.gfxWsNative ? 0.75f : 1.0f;   // 16:9 widescreen: see the clip tests
         // From here on, no memory read can alias what is computed.
         x = px * m[0][0] + py * m[1][0] + pz * m[2][0] + m[3][0];
         y = px * m[0][1] + py * m[1][1] + pz * m[2][1] + m[3][1];
@@ -1414,6 +1441,7 @@ static void load_vertices_body(H64Gfx *g, u32 phys, u32 n, u32 v0, int fmt)
         }
         // 16:9 widescreen draws 4/3 as wide: x is tested against that width
         // (G_CULLDL dropped objects in the extra width; GLideN64 does the same).
+        // Not with the game's widescreen patch (gfxWsNative): its projection is 16:9 already.
         const float xw = x * xc;
         if (xw > w) clip |= CL_POSX;
         if (xw < -w) clip |= CL_NEGX;
@@ -4372,6 +4400,7 @@ H64Gfx *h64_gfx_create(H64System *sys)
     memset(g->lookat, 0, sizeof(g->lookat));
     memset(g->vscale, 0, sizeof(g->vscale));
     g->vpGen = 1;
+    g->vpSent = 0;
     g->pTri = g->pNtri = g->pVtx = g->pNvtx = g->pNlight = 0;
     memset(g->vtrans, 0, sizeof(g->vtrans));
     g->clipRatio = 2.0f;   // the microcodes' default (FRUSTRATIO_2)
@@ -4448,6 +4477,17 @@ static void flush_lists(H64System *sys, const PodVec<u64> &words, const PodVec<G
         {
             // Profile gfxBgWhole: only for a renderer that takes it.
             if (r && r->background) r->background(r->user, op->count ? (const H64RenderBg *)&words[op->index] : 0);
+            continue;
+        }
+        if (op->kind == 3)
+        {
+            // 16:9 widescreen: the viewport of the triangles that follow.
+            u64 w = words[op->index];
+            u32 b0 = (u32)(w >> 32), b1 = (u32)w;
+            float x0, x1;
+            memcpy(&x0, &b0, 4);
+            memcpy(&x1, &b1, 4);
+            if (r && r->viewport) r->viewport(r->user, x0, x1);
             continue;
         }
         if (op->kind == 0)
