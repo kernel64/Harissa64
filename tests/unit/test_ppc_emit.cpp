@@ -191,6 +191,10 @@ void test_ppc_emit(H64TestContext *ctx)
     H64_CHECK_EQ(ctx, buf[0], 0xEC2200F2u);   // fmuls 1,2,3
     c.buf = buf; c.pos = 0; c.cap = 4; c.overflow = 0; ppc_fdivs(&c, 1, 2, 3);
     H64_CHECK_EQ(ctx, buf[0], 0xEC221824u);   // fdivs 1,2,3
+    c.pos = 0; ppc_fsqrts(&c, 1, 2);
+    H64_CHECK_EQ(ctx, buf[0], 0xEC20102Cu);   // fsqrts 1,2
+    c.pos = 0; ppc_fsqrt(&c, 1, 2);
+    H64_CHECK_EQ(ctx, buf[0], 0xFC20102Cu);   // fsqrt 1,2
     c.buf = buf; c.pos = 0; c.cap = 4; c.overflow = 0; ppc_fadd(&c, 1, 2, 3);
     H64_CHECK_EQ(ctx, buf[0], 0xFC22182Au);   // fadd 1,2,3
     c.buf = buf; c.pos = 0; c.cap = 4; c.overflow = 0; ppc_fsub(&c, 1, 2, 3);

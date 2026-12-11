@@ -2043,6 +2043,8 @@ static int emit_fpu_fast(Gen *g, u32 op, u32 *slow, u32 *nSlow)
     int dbl = fmt == 0x11, arith = funct <= 3, cmp = funct >= 0x30;
     int cvtd = !dbl && funct == 0x21, cvts = dbl && funct == 0x20, toint = funct == 0x0D || funct == 0x24;
     int fromW = fmt == 0x14 && (funct == 0x20 || funct == 0x21);
+    // SQRT only with fastFpu: the host's NaN and denormal handling is not the VR4300's.
+    int sqrtOp = funct == 0x04 && g->sys->jit->fastFpu && (fmt == 0x10 || fmt == 0x11);
     // Moves (MFC1 DMFC1 CFC1 MTC1 DMTC1 CTC1) need no host flags.
     int move = fmt == 0 || fmt == 1 || fmt == 2 || fmt == 4 || fmt == 5 || fmt == 6;
     u32 a = 1, b = 2;
@@ -2051,7 +2053,7 @@ static int emit_fpu_fast(Gen *g, u32 op, u32 *slow, u32 *nSlow)
     if (!move)
     {
         if (!g->fpu || (fmt != 0x10 && fmt != 0x11 && !fromW)) return 0;
-        if (!arith && !cmp && funct != 0x06 && funct != 0x05 && funct != 0x07 && !cvtd && !cvts && !toint && !fromW) return 0;
+        if (!arith && !cmp && funct != 0x06 && funct != 0x05 && funct != 0x07 && !cvtd && !cvts && !toint && !fromW && !sqrtOp) return 0;
     }
 
     // COP1 usable; an odd fs register needs FR = 1 (FR = 0 would use fs - 1).
@@ -2200,7 +2202,7 @@ static int emit_fpu_fast(Gen *g, u32 op, u32 *slow, u32 *nSlow)
         fp_result(g, fd, 0);
         return 1;
     }
-    if (arith || cvts) rm_guard(g, slow, nSlow);   // rounding mode nearest
+    if (arith || cvts || sqrtOp) rm_guard(g, slow, nSlow);   // rounding mode nearest
     if (funct == 0x24 && !g->rmNearest)
     {
         // CVT.W: nearest or towards zero (IDO's (int) casts set RM = 1 around it); cr0.eq = nearest.
@@ -2318,6 +2320,11 @@ static int emit_fpu_fast(Gen *g, u32 op, u32 *slow, u32 *nSlow)
             case 2: if (dbl) ppc_fmul(c, d, a, b); else ppc_fmuls(c, d, a, b); break;
             default: if (dbl) ppc_fdiv(c, d, a, b); else ppc_fdivs(c, d, a, b); break;
             }
+        }
+        else if (sqrtOp)
+        {
+            if (dbl) ppc_fsqrt(c, d, a);
+            else ppc_fsqrts(c, d, a);
         }
         else
             ppc_frsp(c, d, a);   // CVT.S.D
