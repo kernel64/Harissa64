@@ -71,6 +71,7 @@ ssf2t_fight1|render=AE0721B3 cpu=5F064A2F ram=EC259FFB
 tennis_match|render=008BD77A cpu=7899AC49 ram=91D5CFAC
 tennis_power|render=C566D5E7 cpu=DD55FAE7 ram=2F38A7F2
 tennis_replay|render=16F5E683 cpu=68B2FEBF ram=5168994D
+tnd_user1|render=95E4797A cpu=B3BBEEF5 ram=976B0FFB
 v8_logo|render=155324C1 cpu=3B48A461 ram=1B403A16
 v8_quest|render=254FDE65 cpu=338DFF6A ram=D3FB9B93
 v8_race|render=C98129B2 cpu=BBAEF152 ram=03206453

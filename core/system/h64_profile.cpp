@@ -488,6 +488,17 @@ void h64_apply_game_profile(H64System *sys)
         sys->options.gfxLateParse = 1;
         H64_INFO("[profile] Star Revenge 4.9: late display list parse");
     }
+    // Tomorrow Never Dies 64 (V4, a GoldenEye hack: header "GOLDENEYE", code
+    // NGE, so GoldenEye's profile applies): heavier levels, the display list
+    // parse takes ~5.4 ms a frame on the console and, with GoldenEye's short
+    // graphics task, the CPU waited ~4.5 ms a frame for it (49.6 VI/s on the
+    // user's state in Investigation). Late parse: 60.1 VI/s, no wrong guess
+    // logged. Only this ROM (header CRCs): GoldenEye keeps the normal parse.
+    if (sys->rom.crc1 == 0x7965FCBAu && sys->rom.crc2 == 0x8D4A1392u)
+    {
+        sys->options.gfxLateParse = 1;
+        H64_INFO("[profile] Tomorrow Never Dies 64: late display list parse");
+    }
     if (name) H64_INFO("[profile] %s: flags %X%s", name, f, extra ? " (+ extra options)" : "");
 }
 
