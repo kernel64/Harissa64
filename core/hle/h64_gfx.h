@@ -60,6 +60,9 @@ int h64_gfx_parse_task(H64System *sys, H64Gfx *gfx, H64GfxOut *out, int *fullSyn
 // loads read, for h64_gfx_render on the worker; 1 when the task must be
 // rendered before it ends (profile gfxFrameToRdram, or no snapshot memory).
 int h64_gfx_package(H64System *sys, H64Gfx *gfx, H64GfxOut *out);
+// Copies the texture ranges of `prev`'s task into `out`'s snapshot now (the
+// CPU thread, as the task starts); `out`'s parse then copies only the others.
+void h64_gfx_precopy(H64System *sys, H64GfxOut *out, const H64GfxOut *prev);
 void h64_gfx_set_no_flush(H64Gfx *gfx, int on);
 void h64_gfx_render(H64System *sys, H64Gfx *gfx, H64GfxOut *out);
 

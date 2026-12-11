@@ -299,6 +299,8 @@ struct H64GfxOut
     u8 *snapshot;                  // RDRAM-sized; only the task's load ranges are valid
     std::vector<u32> cpuRanges;    // start, end pairs: loaded colour image lines the CPU wrote since they were drawn
     std::vector<u32> cimgFresh;    // profile gfxCimgFromRdram: frames whose memory the CPU wrote (in the snapshot)
+    std::vector<u32> merged;       // start, end pairs (sorted, merged): the ranges the snapshot holds
+    std::vector<u32> pre;          // start, end pairs (sorted, merged): copied when the task started (h64_gfx_precopy)
 };
 
 // ---------------------------------------------------------------- memory
@@ -4622,8 +4624,9 @@ int h64_gfx_package(H64System *sys, H64Gfx *g, H64GfxOut *out)
         // texels many times (Conker's cutscenes: thousands of loads a frame).
         u64 t0 = h64_prof_now(sys);
         std::vector<u64> &r = g->rangeSort;
-        size_t n = 0;
+        size_t n = 0, p = 0;
         r.clear();
+        out->merged.clear();
         for (k = 0; k + 1 < g->loadRanges.size(); k += 2) r.push_back((u64)g->loadRanges[k] << 32 | g->loadRanges[k + 1]);
         std::sort(r.begin(), r.end());
         while (n < r.size())
@@ -4631,14 +4634,57 @@ int h64_gfx_package(H64System *sys, H64Gfx *g, H64GfxOut *out)
             u32 lo = (u32)(r[n] >> 32), hi = (u32)r[n];
             for (n++; n < r.size() && (u32)(r[n] >> 32) <= hi; n++)
                 if ((u32)r[n] > hi) hi = (u32)r[n];
-            memcpy(out->snapshot + lo, sys->rdram + lo, hi - lo);
+            out->merged.push_back(lo);
+            out->merged.push_back(hi);
+            {
+                // Only what h64_gfx_precopy did not take when the task started.
+                u32 a = lo;
+                while (p + 1 < out->pre.size() && out->pre[p + 1] <= a) p += 2;
+                while (a < hi)
+                {
+                    u32 b = hi;
+                    if (p + 1 < out->pre.size() && out->pre[p] <= a)
+                    {
+                        // A taken range ending past hi may cover the next one too.
+                        if (out->pre[p + 1] > hi) a = hi;
+                        else { a = out->pre[p + 1]; p += 2; }
+                        continue;
+                    }
+                    if (p + 1 < out->pre.size() && out->pre[p] < hi) b = out->pre[p];
+                    memcpy(out->snapshot + a, sys->rdram + a, b - a);
+                    a = b;
+                }
+            }
             cimg_check(g, lo, hi, out->cpuRanges);
             sys->prof[H64_PROF_SNAP_BYTES] += hi - lo;
         }
         sys->prof[H64_PROF_GFX_SNAPSHOT] += h64_prof_now(sys) - t0;
     }
     g->loadRanges.clear();   // a streamed task's next part starts its own
+    out->pre.clear();
     return mustSync;
+}
+
+// Late parse on a game that rewrites textures soon after starting a task
+// (GoldenEye's blood, ~150000 cycles in: profile gfxShortTask): the parse,
+// done a whole frame later, would snapshot the new texels (red lines in
+// Tomorrow Never Dies 64's intro). So the CPU thread copies the previous
+// task's texture ranges into this task's snapshot when it starts; the parse
+// copies only the ranges it finds beyond them.
+void h64_gfx_precopy(H64System *sys, H64GfxOut *out, const H64GfxOut *prev)
+{
+    size_t k;
+    u64 t0 = h64_prof_now(sys);
+    out->pre.clear();
+    if (!out->snapshot) out->snapshot = (u8 *)h64_big_alloc(H64_RDRAM_SIZE);
+    if (!out->snapshot || !prev) return;
+    for (k = 0; k + 1 < prev->merged.size(); k += 2)
+    {
+        memcpy(out->snapshot + prev->merged[k], sys->rdram + prev->merged[k], prev->merged[k + 1] - prev->merged[k]);
+        sys->prof[H64_PROF_SNAP_BYTES] += prev->merged[k + 1] - prev->merged[k];
+    }
+    out->pre = prev->merged;
+    sys->prof[H64_PROF_GFX_SNAPSHOT] += h64_prof_now(sys) - t0;
 }
 
 void h64_gfx_render(H64System *sys, H64Gfx *g, H64GfxOut *out)
