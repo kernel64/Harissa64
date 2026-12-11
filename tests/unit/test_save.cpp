@@ -42,6 +42,23 @@ static void test_save_folder(H64TestContext *ctx)
     rom.crc1 = 0xABCD0123u;
     h64_save_folder_name(&rom, out, sizeof(out));
     H64_CHECK(ctx, !strcmp(out, "ABCD0123"));
+    // A hack that kept its original's header: its own name, by header CRCs.
+    strcpy(rom.name, "GOLDENEYE");
+    memcpy(rom.gameCode, "NGEE", 4);
+    rom.crc1 = 0x7965FCBAu;
+    rom.crc2 = 0x8D4A1392u;
+    h64_save_folder_name(&rom, out, sizeof(out));
+    H64_CHECK(ctx, !strcmp(out, "Tomorrow Never Dies 64 NGEE"));
+    rom.crc1 = 0xFB1B6C1Eu;
+    rom.crc2 = 0x68BE7000u;
+    memcpy(rom.gameCode, "NSMJ", 4);
+    h64_save_folder_name(&rom, out, sizeof(out));
+    H64_CHECK(ctx, !strcmp(out, "B3313 1.0.2 NSMJ"));
+    rom.crc1 = 0xDCBC50D1u;   // GoldenEye itself
+    rom.crc2 = 0x09FD1AA3u;
+    memcpy(rom.gameCode, "NGEE", 4);
+    h64_save_folder_name(&rom, out, sizeof(out));
+    H64_CHECK(ctx, !strcmp(out, "GOLDENEYE NGEE"));
 }
 
 static void test_save_eeprom(H64TestContext *ctx, H64SaveMem *s)
