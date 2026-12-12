@@ -5418,7 +5418,10 @@ void h64_xenos_present_vi(H64Renderer *r, const u32 *vi)
             g.sy1 *= k;
         }
         if (haveGeom && g.serrate) oy = (float)((u32)oy & ~1u);   // interlaced: both fields are in the image
-        x->shownPillar = fs->pillar && x->aspect == 1;
+        // 16:9: a frame not drawn wide (pillarboxed, or an image narrower than the
+        // VI's scan, as Resident Evil 2's 328-pixel rooms) is shown 4:3 with
+        // sides, never stretched (its rooms and characters stretched otherwise).
+        x->shownPillar = (fs->pillar || (!fs->wide && x->pillarMode != 2)) && x->aspect == 1;
         draw_display(x, fs->showFront && fs->front ? fs->front : fs->tex, haveGeom ? &g : NULL, ox, oy,
                      x->uMax / (fs->width ? fs->width : 320), x->vMax / (fs->height ? fs->height : 240), fs->width, fs->height);
         if (x->sys->options.gfxCpuSprites && fs->bytes == 2) cpu_sprite_overlay(x, vi, origin, width);
