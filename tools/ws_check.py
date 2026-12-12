@@ -75,7 +75,8 @@ def record_one(c, a):
     if a.ws_patch or a.ws_auto:
         if '[ws] widescreen patch: on' not in r.stdout and 'guPerspective at' not in r.stdout:
             return '%-16s no widescreen patch for this cartridge' % c['name']
-        open(os.path.join(d, 'wsnative.txt'), 'w').write('1')
+        if a.ws_patch:   # the automatic patch: per view, detected by the HLE (no native mark)
+            open(os.path.join(d, 'wsnative.txt'), 'w').write('1')
     if r.returncode or not os.path.exists(scene):
         return '%-16s record failed: %s' % (c['name'], (r.stdout + r.stderr).strip().splitlines()[-1:])
     return '%-16s %s' % (c['name'], rec[-1] if rec else 'recorded')

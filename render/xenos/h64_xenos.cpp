@@ -165,6 +165,7 @@ struct Xenos
     float frameBdRows;          // N64 lines of this frame covered by full-width 2D pictures
     int frameNarrowed;          // this frame drew something with the 16:9 mapping already
     int frameGameWide;          // this frame drew 3D the game made 16:9 itself (anamorphic projection): never pillarboxed
+    int gameWideHold;           // frames the pillarbox stays off after such 3D (its backdrop may come first in a frame)
     int pillarHold;             // frames the pillarbox stays on without a backdrop (hysteresis)
     int shownPillar;            // the frame shown at the last present was pillarboxed
     IDirect3DPixelShader9 *psAmbient;
@@ -2621,7 +2622,7 @@ static int vi_geometry(const u32 *v, ViGeom *g);
 // black sides. Not with the game's own 16:9 patch (gfxWsNative).
 static int pillar_allowed(const Xenos *x)
 {
-    return x->pillarMode != 2 && !x->sys->options.gfxWsNative;
+    return x->pillarMode != 2 && !x->sys->options.gfxWsNative && !x->gameWideHold;
 }
 
 static void pillar_check(Xenos *x, float fbh)
@@ -2641,6 +2642,8 @@ static void hud_make_groups(Xenos *x);
 static void ws_frame_end(Xenos *x)
 {
     if (x->pillarHold > 0 && x->frameBdRows <= 0.0f) x->pillarHold--;
+    if (x->frameGameWide) x->gameWideHold = 8;
+    else if (x->gameWideHold > 0) x->gameWideHold--;
     x->frameBdRows = 0.0f;
     x->frameNarrowed = 0;
     x->frameGameWide = 0;
@@ -3280,7 +3283,12 @@ static void set_scissor(Xenos *x, float sx, float sy)
         }
     }
     note_drawn(x, (x->st->scissorYhi + 3) >> 2);
-    if (!ws_wide(xhi - xlo, fbw) && !(x->sys->options.gfxWsBorder && xlo <= 16 && xhi >= fbw - 16))
+    // Not for a game that draws 16:9 itself (its patch, or anamorphic 3D seen
+    // in this frame or the last ones): its views are not narrowed, so neither
+    // is the scissor around them (Chameleon Twist's and F-Zero X's inset
+    // scissors cut their wide scene to the middle of the screen).
+    if (!ws_wide(xhi - xlo, fbw) && !(x->sys->options.gfxWsBorder && xlo <= 16 && xhi >= fbw - 16) &&
+        !x->sys->options.gfxWsNative && !x->gameWideHold && !x->frameGameWide)
     {
         // An edge on a side of the image stays there (a split screen's
         // views reach the sides of the 16:9 screen), the others move.
@@ -3863,6 +3871,9 @@ static void xenos_triangle(void *user, const H64RenderVertex *a, const H64Render
     wsFull = 1;
     wsA = 1.0f;
     wsB = 0.0f;
+    // 16:9: 3D the game draws 16:9 itself, also in a frame the pillarbox
+    // took (its backdrop came first): the next frames are not pillarboxed.
+    if (x->wsCand && x->vpGameWide && !(a->invw == 1.0f && b->invw == 1.0f && c->invw == 1.0f)) x->frameGameWide = 1;
     if (x->wsMain)
     {
         // 16:9 widescreen: a triangle from one screen edge exactly to the
@@ -3880,11 +3891,7 @@ static void xenos_triangle(void *user, const H64RenderVertex *a, const H64Render
             for (i = 1; i < 3; i++) { if (v[i]->y < ylo) ylo = v[i]->y; if (v[i]->y > yhi) yhi = v[i]->y; }
             if (!wsFull) ws_2d_map(x, lo, hi, ylo, yhi, fbw, &wsA, &wsB);
         }
-        else
-        {
-            ws_view_map(x, fbw, &wsA, &wsB);
-            if (x->vpGameWide) x->frameGameWide = 1;   // its frame is never pillarboxed
-        }
+        else ws_view_map(x, fbw, &wsA, &wsB);
         if (wsA != 1.0f) x->frameNarrowed = 1;
     }
     // The RDP evaluates a triangle's attributes at each pixel's top-left
@@ -4517,6 +4524,7 @@ static void xenos_reset(void *user)
     x->frameBdRows = 0.0f;
     x->frameNarrowed = 0;
     x->frameGameWide = 0;
+    x->gameWideHold = 0;
     x->vpGameWide = 0;
     x->edramDepthAddr = 0xFFFFFFFFu;
     x->shownSlot = -1;
@@ -5550,7 +5558,7 @@ H64Renderer *h64_xenos_create(H64System *sys, IDirect3DDevice9 *dev)
     x->hudSlot = -1;
     x->hudPresents = 0;
     x->pillarMode = 0;
-    x->wsCand = x->frameNarrowed = x->frameGameWide = x->vpGameWide = x->pillarHold = x->shownPillar = 0;
+    x->wsCand = x->frameNarrowed = x->frameGameWide = x->gameWideHold = x->vpGameWide = x->pillarHold = x->shownPillar = 0;
     x->frameBdRows = 0.0f;
     for (i = 0; i < FB_SLOTS; i++) x->fb[i].pillar = x->fb[i].wide = 0;
     x->bgTex = NULL;

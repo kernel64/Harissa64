@@ -349,9 +349,30 @@ static const GameExtra s_extras[] = {
     // a 16:9 projection (it culls with it: nothing missing at the sides);
     // checked on the host (2-player views, Kokiri forest). Ocarina of Time
     // versions with an entry in the built-in table use that one first.
+    // The views it does not reach stay narrowed (GoldenEye's split screens
+    // keep their own projection): the graphics HLE tells them apart.
     { "NGE", H64_GX_WS_AUTO },
     { "CZL", H64_GX_WS_AUTO },
     { "NZL", H64_GX_WS_AUTO },
+    // The same, checked on the console from a title or demo scene each
+    // (2026-12-12, docs-local/widescreen_plan.md): the patched projection is
+    // the one their 3D uses and the picture is right. Not Chameleon Twist
+    // (its backdrop stays a 4:3 box in the middle).
+    { "NLC", H64_GX_WS_AUTO },   // Automobili Lamborghini
+    { "NBC", H64_GX_WS_AUTO },   // Blast Corps
+    { "NBL", H64_GX_WS_AUTO },   // Buck Bumble
+    { "NEG", H64_GX_WS_AUTO },   // Extreme-G
+    { "NGC", H64_GX_WS_AUTO },   // GT 64
+    { "NGM", H64_GX_WS_AUTO },   // Goemon's Great Adventure
+    { "NBA", H64_GX_WS_AUTO },   // NBA In the Zone '98
+    { "NH5", H64_GX_WS_AUTO },   // Nagano Winter Olympics '98
+    { "NSF", H64_GX_WS_AUTO },   // San Francisco Rush
+    { "NRU", H64_GX_WS_AUTO },   // San Francisco Rush 2049
+    { "NSK", H64_GX_WS_AUTO },   // Snowboard Kids
+    { "NSB", H64_GX_WS_AUTO },   // Twisted Edge Extreme Snowboarding
+    { "NWA", H64_GX_WS_AUTO },   // War Gods
+    { "NW8", H64_GX_WS_AUTO },   // Wayne Gretzky's 3D Hockey '98
+    { "NWG", H64_GX_WS_AUTO },   // Wayne Gretzky's 3D Hockey
     // Racers near the camera are drawn into 64x64 images first (filled with
     // a transparent colour, alpha bit 0), then shown as cut-out textures:
     // fills wrote alpha 1 and copy-backs forced it, black squares around them.

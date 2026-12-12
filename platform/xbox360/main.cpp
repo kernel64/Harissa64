@@ -760,7 +760,7 @@ static void ApplyGraphics(H64System *sys, H64Renderer *renderer, const Config *c
         }
         if (!want && sys->wsAuto == 1) sys->wsAuto = 0;   // not made yet: not wanted any more
         if (sys->wsPatch) h64_cheat_set(sys->wsPatch, 0, want ? 1 : 0);
-        sys->options.gfxWsNative = sys->wsPatch && want;
+        sys->options.gfxWsNative = sys->wsPatch && want && sys->wsAuto != 2;   // automatic 16:9: per view (h64_cheat_frame)
     }
     if (!renderer) return;
     o.scale = c->resScale;

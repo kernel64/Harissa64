@@ -398,7 +398,10 @@ void h64_cheat_frame(H64System *sys)
         // Automatic 16:9: libultra is in memory by now (its main segment loads at boot).
         sys->wsAuto = 2;
         sys->wsPatch = h64_ws_auto_new(sys);
-        sys->options.gfxWsNative = sys->wsPatch != NULL;
+        // Not gfxWsNative: only the views the game builds through guPerspective
+        // become 16:9 (GoldenEye's split screens do not); the graphics HLE sees
+        // which ones (anamorphic projection, ws_classify) and the renderer keeps
+        // narrowing the others.
         if (!sys->wsPatch) H64_INFO("[ws] automatic 16:9: no guPerspective found");
     }
     if (sys->wsPatch && (sys->wsPatch->active || sys->wsPatch->undo)) h64_cheat_run(sys->wsPatch, &mem, 0);
