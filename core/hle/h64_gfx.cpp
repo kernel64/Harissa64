@@ -195,6 +195,10 @@ struct H64Gfx
     float vscale[4], vtrans[4];
     u32 vpGen;
     u32 vpSent;                    // 16:9 widescreen: the vpGen whose viewport the renderer has (0: none this task)
+    // 16:9 widescreen: the projection is anamorphic (the game's own 16:9
+    // setting: a 16:9 view squeezed into a 4:3 viewport), see ws_classify;
+    // and the value the renderer was last sent with the viewport.
+    int projWide, projWideSent;
     // Per-task profiling sums, added to sys->prof once a task (written per
     // triangle and vertex, sys->prof's lines bounced between the CPU cores).
     u64 pTri, pNtri, pVtx, pNvtx, pNlight;               // changes with the viewport (GfxVtx.projGen)
@@ -584,6 +588,7 @@ static void out_viewport(H64Gfx *g)
     float half = g->vscale[0] < 0 ? -g->vscale[0] : g->vscale[0];
     float x0 = g->vtrans[0] - half, x1 = g->vtrans[0] + half;
     u64 *d = g->words.add(1);
+    if (g->projWide && half > 0) { float t = x0; x0 = x1; x1 = t; }   // x0 > x1: already 16:9 (render/api.h)
     GfxOp *op = g->ops.add(1);
     if (!d || !op) { g->abort = 1; return; }
     memcpy(&b0, &x0, 4);
@@ -593,6 +598,30 @@ static void out_viewport(H64Gfx *g)
     op->index = index;
     op->count = 1;
     g->vpSent = g->vpGen;
+    g->projWideSent = g->projWide;
+}
+
+// 16:9 widescreen: whether the projection is anamorphic. A perspective
+// projection (possibly times the camera's rotation and translation: lengths
+// are kept) scales x by f / aspect and y by f; aspect over the viewport's own
+// width / height is 1 for a 4:3 picture and 4/3 when the game draws 16:9 into
+// its 4:3 viewport for a widescreen TV (its own 16:9 setting: GoldenEye,
+// Perfect Dark, Banjo-Tooie...). The renderer then neither narrows those
+// triangles nor pillarboxes their frame.
+static void ws_classify(H64Gfx *g)
+{
+    const float (*p)[4] = g->proj;
+    float c0 = p[0][0] * p[0][0] + p[1][0] * p[1][0] + p[2][0] * p[2][0];
+    float c1 = p[0][1] * p[0][1] + p[1][1] * p[1][1] + p[2][1] * p[2][1];
+    float c3 = p[0][3] * p[0][3] + p[1][3] * p[1][3] + p[2][3] * p[2][3];
+    float vx = g->vscale[0] < 0 ? -g->vscale[0] : g->vscale[0], vy = g->vscale[1] < 0 ? -g->vscale[1] : g->vscale[1];
+    float k2;
+    g->projWide = 0;
+    if (c3 < 1e-6f || c0 < 1e-12f || vx < 1.0f || vy < 1.0f) return;   // not a perspective projection, or no viewport
+    k2 = c1 / c0 * (vy * vy) / (vx * vx);                               // (aspect / viewport aspect) squared
+    // 4/3 within a few %: Rogue Squadron's 1.38 projection into its 512 x 448
+    // frame (pixels narrower than square) gives 1.21, a plain 4:3 picture.
+    g->projWide = k2 > 1.27f * 1.27f && k2 < 1.42f * 1.42f;
 }
 
 // A new triangle at the end of the lists (vertices to fill in).
@@ -602,7 +631,7 @@ static GfxTri *new_tri(H64Gfx *g, u32 flags)
     u32 n;
     GfxTri *t;
     GfxOp *op;
-    if (g->vpSent != g->vpGen && g->sys->options.gfxKeepOffscreen) out_viewport(g);
+    if ((g->vpSent != g->vpGen || g->projWideSent != g->projWide) && g->sys->options.gfxKeepOffscreen) out_viewport(g);
     n = g->tris.size();
     t = g->tris.add(1);
     op = g->ops.add(1);
@@ -878,6 +907,7 @@ static void update_combined(H64Gfx *g)
     {
         mat_mul(g->combined, g->mv[g->mvi], g->proj);
         g->combinedValid = 1;
+        if (g->sys->options.gfxKeepOffscreen) ws_classify(g);
     }
 }
 
@@ -1157,7 +1187,7 @@ static void load_vertices_plain(H64Gfx *g, const float m[4][4], float ldir[][3],
     GfxVtx *v = &g->vtx[v0], *end = v + n;
     const float texS = g->texScaleS, texT = g->texScaleT, fogMul = g->fogMul, fogOff = g->fogOff, cr = g->clipRatio;
     const float vs0 = g->vscale[0], vs1 = g->vscale[1], vs2 = g->vscale[2], vt0 = g->vtrans[0], vt1 = g->vtrans[1], vt2 = g->vtrans[2];
-    const float xc = g->sys->options.gfxKeepOffscreen && !g->sys->options.gfxWsNative ? 0.75f : 1.0f;   // 16:9 widescreen: see the general loop
+    const float xc = g->sys->options.gfxKeepOffscreen && !g->sys->options.gfxWsNative && !g->projWide ? 0.75f : 1.0f;   // 16:9 widescreen: see the general loop
     const float m00 = m[0][0], m01 = m[0][1], m02 = m[0][2], m03 = m[0][3], m10 = m[1][0], m11 = m[1][1], m12 = m[1][2], m13 = m[1][3];
     const float m20 = m[2][0], m21 = m[2][1], m22 = m[2][2], m23 = m[2][3], m30 = m[3][0], m31 = m[3][1], m32 = m[3][2], m33 = m[3][3];
     const int fog = (gm & GM_FOG) != 0, noNear = g->uc->noNear, f3x = g->uc->f3x;
@@ -1352,7 +1382,7 @@ static void load_vertices_body(H64Gfx *g, u32 phys, u32 n, u32 v0, int fmt)
             gg = rdf8(g, c + 1);
             b = rdf8(g, c + 2);
         }
-        const float xc = g->sys->options.gfxKeepOffscreen && !g->sys->options.gfxWsNative ? 0.75f : 1.0f;   // 16:9 widescreen: see the clip tests
+        const float xc = g->sys->options.gfxKeepOffscreen && !g->sys->options.gfxWsNative && !g->projWide ? 0.75f : 1.0f;   // 16:9 widescreen: see the clip tests
         // From here on, no memory read can alias what is computed.
         x = px * m[0][0] + py * m[1][0] + pz * m[2][0] + m[3][0];
         y = px * m[0][1] + py * m[1][1] + pz * m[2][1] + m[3][1];
@@ -1908,6 +1938,7 @@ static void set_viewport(H64Gfx *g, u32 addr)
     g->vtrans[2] = rd16(g, a + 12);
     g->vtrans[3] = rd16(g, a + 14);
     if (++g->vpGen == 0) g->vpGen = 1;
+    if (g->sys->options.gfxKeepOffscreen) ws_classify(g);
 }
 
 static void set_light(H64Gfx *g, u32 addr, int n)
@@ -4403,6 +4434,7 @@ H64Gfx *h64_gfx_create(H64System *sys)
     memset(g->vscale, 0, sizeof(g->vscale));
     g->vpGen = 1;
     g->vpSent = 0;
+    g->projWide = g->projWideSent = 0;
     g->pTri = g->pNtri = g->pVtx = g->pNvtx = g->pNlight = 0;
     memset(g->vtrans, 0, sizeof(g->vtrans));
     g->clipRatio = 2.0f;   // the microcodes' default (FRUSTRATIO_2)
