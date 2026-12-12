@@ -23,6 +23,8 @@ EXCLUDE = {
     'Paper Mario (U).enh': 'black band and a broken edge on the right of the scene',
     'Mario Story (J).enh': 'as Paper Mario (U)',
     'Star Wars - Rogue Squadron (U).enh': "radar ring and its 3D backing apart; the code's note: shorter draw distance",
+    "Disney's Donald Duck - Goin' Quackers (U) (M4).enh": 'zooms in (less above and below); our own 16:9 shows more at the sides',
+    'Rugrats - Scavenger Hunt (U).enh': 'title picture cut into three pieces; the 3D is not widened (without it: pillarbox + wider 3D)',
 }
 
 
