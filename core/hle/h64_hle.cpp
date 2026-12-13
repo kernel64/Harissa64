@@ -651,6 +651,14 @@ int h64_hle_try_task(H64System *sys, u32 *statusBits, u32 *busyCycles, int *dpIn
                 if (!sys->asyncParseStart) h64_hle_async_wait(sys);   // one worker: in order anyway
                 sys->prof[H64_PROF_WAIT_START] += h64_prof_now(sys) - t0;
             }
+            if (sys->options.gfxLateParse && sys->options.gfxShortTask)
+            {
+                // Late parse with a game that rewrites textures early in the
+                // next frame (Tomorrow Never Dies 64's blood): the textures of
+                // the last task are taken now (h64_gfx_precopy). Its parse is done.
+                struct hle_t::HleGfxSlot *prev = &hle->gfxSlot[hle->gfxSlotNext];
+                h64_gfx_precopy(sys, s->out, prev->used && prev->ran ? prev->out : 0);
+            }
             s->sys = sys;
             s->used = 1;
             s->ran = s->fullSync = s->mustSync = 0;

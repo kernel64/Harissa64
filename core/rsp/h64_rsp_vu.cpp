@@ -94,6 +94,7 @@ static u16 acc_saturate(const H64Rsp *r, u32 n, int slice, u16 negative, u16 pos
 void h64_rsp_vu_init_tables(H64Rsp *rsp)
 {
     u32 index;
+    for (index = 0; index < 128; index++) rsp->jitSel[index >> 3][index & 7] = (u8)(2 * s_sel[index >> 3][index & 7]);
     rsp->reciprocals[0] = 0xFFFF;
     for (index = 1; index < 512; index++)
     {

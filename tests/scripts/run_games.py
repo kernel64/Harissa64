@@ -38,6 +38,12 @@ SCENARIOS = [
     # File "A" created on the name screen, opened, intro cutscene (the Deku Tree speaks). Further on, the
     # cutscene stops on "It seems the time has come for the boy without a fairy..." (open issue, PROGRESS.md).
     ("oot-cutscene", "oot.z64", 76, OOT_FILE),
+    # Boots that broke once. Lylat Wars (E) = the user's 51229.zip, CIC 7102: the HLE boot must load it to
+    # 0x80000480 (it stayed black). Spider-Man (U): copies its boot code from the ROM with a PI_STATUS
+    # wait per word (the recompiler's wait-loop linking stopped it; this host run checks the boot only,
+    # the console case spiderman_boot goes through the recompiler).
+    ("lylat-intro", "lylat.zip", 20, ""),         # N64 logo intro
+    ("spiderman-intro", "spiderman.zip", 20, ""), # company logos screen
 ]
 
 

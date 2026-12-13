@@ -59,6 +59,7 @@ struct H64Rsp
     u16 acch[8], accm[8], accl[8];
     u16 vcoh[8], vcol[8], vcch[8], vccl[8], vce[8];   // 0 or 0xFFFF per element
     s16 divin, divout;
+    u8 jitSel[16][8];          // 2 * the element each selector reads per lane (the recompiler's shared routines; not saved)
     int divdp;
     u16 reciprocals[512];
     u16 inverseSquareRoots[512];

@@ -55,6 +55,7 @@ void ConfigDefaults(Config *c)
     c->xenosDebug = 0;
     c->renderTest[0] = 0;
     c->renderTestScale = 0;
+    c->renderTestWs = 0;
     c->pauseAt = 0;
     memset(&c->input, 0, sizeof(c->input));
     c->trace = c->traceStep = 0;
@@ -77,6 +78,7 @@ void ConfigDefaults(Config *c)
     c->dpcMerge = 1;
     c->rspLazyPi = 1;
     c->rspJit = 1;
+    c->rspVec = 1;
     // The graphics default to the N64 Enhanced preset (xb_menu.cpp: 3-point
     // filter, FXAA, light sharpening; the user's choice for releases).
     c->smooth = 1;
@@ -91,6 +93,10 @@ void ConfigDefaults(Config *c)
     c->zoom = 100;
     c->offsetX = c->offsetY = 0;
     c->stretch = 0;
+    c->hud = 0;
+    c->wsPatch = 1;
+    c->pillar = 0;
+    c->wsAuto = -1;
     c->asyncGfx = 1;
     c->parseWorker = 1;
     c->asyncAudio = 1;
@@ -210,6 +216,7 @@ int ConfigParseFile(Config *c, const char *path)
         else if (!strcmp(line, "dpcmerge")) c->dpcMerge = atoi(eq + 1);
         else if (!strcmp(line, "rsplazypi")) c->rspLazyPi = atoi(eq + 1);
         else if (!strcmp(line, "rspjit")) c->rspJit = atoi(eq + 1);
+        else if (!strcmp(line, "rspvec")) c->rspVec = atoi(eq + 1);
         else if (!strcmp(line, "smooth")) c->smooth = atoi(eq + 1);
         else if (!strcmp(line, "resolution")) c->resScale = atoi(eq + 1);
         else if (!strcmp(line, "texfilter")) c->texFilter = atoi(eq + 1);
@@ -224,6 +231,10 @@ int ConfigParseFile(Config *c, const char *path)
         else if (!strcmp(line, "posx")) c->offsetX = atoi(eq + 1);
         else if (!strcmp(line, "posy")) c->offsetY = atoi(eq + 1);
         else if (!strcmp(line, "stretch")) c->stretch = atoi(eq + 1);
+        else if (!strcmp(line, "hud")) c->hud = atoi(eq + 1);
+        else if (!strcmp(line, "wspatch")) c->wsPatch = atoi(eq + 1);
+        else if (!strcmp(line, "pillar")) c->pillar = atoi(eq + 1);
+        else if (!strcmp(line, "wsauto")) c->wsAuto = atoi(eq + 1);
         else if (!strcmp(line, "blur")) c->blur = atoi(eq + 1);
         else if (!strcmp(line, "asyncgfx")) c->asyncGfx = atoi(eq + 1);
         else if (!strcmp(line, "parseworker")) c->parseWorker = atoi(eq + 1);
@@ -237,6 +248,7 @@ int ConfigParseFile(Config *c, const char *path)
         else if (!strcmp(line, "shadercache")) c->shaderCache = atoi(eq + 1);
         else if (!strcmp(line, "rendertest")) { strncpy(c->renderTest, eq + 1, sizeof(c->renderTest) - 1); c->renderTest[sizeof(c->renderTest) - 1] = 0; }
         else if (!strcmp(line, "rendertestscale")) c->renderTestScale = atoi(eq + 1);
+        else if (!strcmp(line, "rendertestws")) c->renderTestWs = atoi(eq + 1);
         else if (!strcmp(line, "pauseat")) c->pauseAt = (u32)atoi(eq + 1);
         else if (!strcmp(line, "input")) h64_input_script_parse(&c->input, eq + 1);
         else if (!strcmp(line, "tracestep")) c->traceStep = (u32)strtoul(eq + 1, NULL, 10);
@@ -267,7 +279,8 @@ int ConfigWriteMenuKeys(const Config *c, const char *path, int withLastRom)
             c->smooth, c->showFps);
     fprintf(f, "resolution=%d\ntexfilter=%d\nsharpen=%d\nblur=%d\nscreen=%d\nbrightness=%d\nvsync=%d\nstretch=%d\ndeflicker=%d\n", c->resScale,
             c->texFilter, c->sharpen, c->blur, c->screen, c->brightness, c->vsync, c->stretch, c->deflicker);
-    fprintf(f, "zoom=%d\nposx=%d\nposy=%d\nrumble=%d\nhdtextures=%d\n", c->zoom, c->offsetX, c->offsetY, c->rumble, c->hdTextures);
+    fprintf(f, "zoom=%d\nposx=%d\nposy=%d\nrumble=%d\nhdtextures=%d\nhud=%d\nwspatch=%d\npillar=%d\n", c->zoom, c->offsetX, c->offsetY,
+            c->rumble, c->hdTextures, c->hud, c->wsPatch, c->pillar);
     if (withLastRom) fprintf(f, "artdownload=%d\nachievements=%d\n", c->artDownload, c->achievements);
     if (!withLastRom && c->cheats[0]) fprintf(f, "cheats=%s\n", c->cheats);   // a game's own: the Cheats page's choices
     if (!withLastRom && c->hdPack[0]) fprintf(f, "hdpack=%s\n", c->hdPack);   // a game's own: the HD textures page's choice

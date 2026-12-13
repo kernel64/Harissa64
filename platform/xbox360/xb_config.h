@@ -24,6 +24,7 @@ struct Config
     int xenosDebug;     // xenosdebug=1..4: renderer debug output (h64_xenos_set_debug)
     char renderTest[256];   // rendertest=FOLDER: draw every FOLDER\<case>\scene.rdp with Xenos, then the dashboard
     int renderTestScale;    // rendertestscale=N: internal resolution for them (default 0: from the widest image, 1:1 at least)
+    int renderTestWs;       // rendertestws=1: each scene 4:3 and 16:9, shown frames as BMPs (tools/ws_check.py)
     u32 pauseAt;        // pauseat=N: hold the frame shown at VI N for 20 s (window captures in Xenia)
     H64InputScript input;   // input=SCRIPT: scripted controller 1 (h64test --input syntax) instead of the pad
     u32 shots[64];      // shots=f1,f2,...: save the frame shown at these VIs (debug, scripted runs)
@@ -43,6 +44,7 @@ struct Config
     int dpcMerge;       // dpcmerge=0: libdragon homebrews' DPC batches go to the graphics worker one by one (A/B check)
     int rspLoopSkip;    // rsploopskip=0: the LLE RSP runs its wait loops instruction by instruction (A/B check)
     int rspJit;         // rspjit=0: the LLE RSP is interpreted instead of recompiled
+    int rspVec;         // rspvec=0: the RSP recompiler interprets the vector multiplies, element loads/stores and moves
     int fastFpu;        // fastfpu=0: exact COP1 (FCR31 cause/flag bits kept); 1 by default
     int smooth;         // smooth=0: no edge smoothing when frames are shown
     int resScale;       // resolution=1|2|3: internal resolution, native 320x240 x1, x2, x3 (default)
@@ -56,6 +58,10 @@ struct Config
     int zoom;           // zoom=N: picture size in percent (default 100)
     int offsetX, offsetY;   // posx=, posy=: picture position in output pixels (default 0)
     int stretch;        // stretch=0|1: the picture stretched to 16:9 (any resolution; HD then stretches instead of widening)
+    int hud;            // hud=0|1|2: 16:9 widescreen's HUD anchored to the sides (Smart HUD) / gathered in the centre / stretched
+    int wsPatch;        // wspatch=1 (default): in 16:9, the game's own widescreen patch when the built-in table has one
+    int pillar;         // pillar=0|1|2: 16:9 frames over a full-screen picture shown 4:3 with soft / black sides, or widened
+    int wsAuto;         // wsauto=1: the automatic 16:9 patch for any game (experimental), 0 never; -1 (default) the game profile's choice
     int hdTextures;     // hdtextures=1: the game's hi-res texture pack is used when one is installed (xb_hd.h HdResolve)
     char cheats[256];   // cheats=ID:state,...: the cheats that are on (a game's profile; set by the in-game Cheats page)
     char hdPack[48];    // hdpack=ID: which one (a game's profile; set by the HD textures page): a pack of

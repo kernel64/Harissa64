@@ -151,6 +151,8 @@ static inline void ppc_fsub(H64PpcCode *c, u32 t, u32 a, u32 b) { ppc_put(c, ppc
 static inline void ppc_fmul(H64PpcCode *c, u32 t, u32 a, u32 b) { ppc_put(c, ppc_a(63, t, a, 0, b, 25)); }
 static inline void ppc_fdiv(H64PpcCode *c, u32 t, u32 a, u32 b) { ppc_put(c, ppc_a(63, t, a, b, 0, 18)); }
 static inline void ppc_frsp(H64PpcCode *c, u32 t, u32 b) { ppc_put(c, ppc_a(63, t, 0, b, 0, 12)); }
+static inline void ppc_fsqrt(H64PpcCode *c, u32 t, u32 b) { ppc_put(c, ppc_a(63, t, 0, b, 0, 22)); }
+static inline void ppc_fsqrts(H64PpcCode *c, u32 t, u32 b) { ppc_put(c, ppc_a(59, t, 0, b, 0, 22)); }
 static inline void ppc_fctiw(H64PpcCode *c, u32 t, u32 b) { ppc_put(c, ppc_a(63, t, 0, b, 0, 14)); }
 static inline void ppc_fctiwz(H64PpcCode *c, u32 t, u32 b) { ppc_put(c, ppc_a(63, t, 0, b, 0, 15)); }
 static inline void ppc_fcfid(H64PpcCode *c, u32 t, u32 b) { ppc_put(c, (63u << 26) | (t << 21) | (b << 11) | (846u << 1)); }

@@ -38,8 +38,18 @@ FPS_ALL = FPS، CPU، RAM، الدقة
 
 # ---- الإعدادات، صفحة الرسوميات ----
 PRESET = إعداد جاهز
+ASPECT = نسبة العرض إلى الارتفاع
 RESOLUTION = الدقة
 STRETCH = تمديد إلى 16:9
+HUD_POS = واجهة اللعب في 16:9
+HUD_EDGES = على الجانبين
+HUD_CENTRE = في الوسط
+HUD_STRETCHED = ممددة
+WS_PATCH = تعديل 16:9 للعبة
+PILLAR = الخلفيات الثابتة في 16:9
+PILLAR_SOFT = حواف ناعمة
+PILLAR_BLACK = حواف سوداء
+PILLAR_OFF = موسعة
 PIC_SIZE = حجم الصورة
 PIC_LR = الصورة يسار/يمين
 PIC_UD = الصورة أعلى/أسفل
@@ -275,6 +285,10 @@ NO_STATE = لا توجد حالة في الخانة %d
 STATE_LOAD_FAILED = الحالة %d: تعذر تحميلها
 STATE_LOADED = تم تحميل الحالة %d
 SLOT = الخانة %d
+SLOT_SAVED = الخانة %d (مشغولة)
+SLOT_EMPTY = الخانة %d (فارغة)
+SAVED = مشغولة
+EMPTY = فارغة
 KEEP_HOLDING = واصل الضغط على BACK: قائمة الألعاب
 NOT_SAVED_SCRIPT = لم يحفظ: التشغيل عبر rom= أو سكربت
 SAVED_ALL = تم الحفظ لكل الألعاب

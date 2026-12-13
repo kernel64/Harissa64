@@ -21,6 +21,7 @@ struct H64System;
 struct H64Renderer;
 
 #define H64_RT_REC_HLE_TRIANGLE 0x48u
+#define H64_RT_REC_VIEWPORT 0x49u   // x0, x1 (float bits): H64Renderer.viewport (16:9 recordings)
 
 struct H64RtScene
 {

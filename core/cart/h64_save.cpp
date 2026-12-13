@@ -376,13 +376,28 @@ void h64_save_init(H64SaveMem *s, int type, int pak)
 }
 
 // ---- Files ----
+// ROM hacks that kept the original game's header name and code: by header
+// CRCs, a name of their own, so their saves, states, per-game settings and
+// cheats stay apart from the original's (and from each other's versions).
+struct HackName { u32 crc1, crc2; const char *name; };
+static const HackName s_hackNames[] = {
+    { 0x7965FCBAu, 0x8D4A1392u, "Tomorrow Never Dies 64" },   // TND64 V4 (GoldenEye NGEE)
+    { 0x59FD78FCu, 0xB9CDBB9Bu, "B3313 0.7" },                // SM64 NSME
+    { 0x120AFE2Cu, 0x3820BDF4u, "B3313 0.8" },                // SM64 NSME
+    { 0xD143BED0u, 0xA13186ABu, "B3313 1.0" },                // NSMJ
+    { 0xFB1B6C1Eu, 0x68BE7000u, "B3313 1.0.2" },              // 1.0.2 hotfix3, NSMJ
+};
+
 void h64_save_folder_name(const H64Rom *rom, char *out, int outSize)
 {
     int n = 0, i, space = 0;
-    for (i = 0; rom->name[i] && n < 36 && n < outSize - 1; i++)
+    const char *name = rom->name;
+    for (i = 0; i < (int)(sizeof(s_hackNames) / sizeof(s_hackNames[0])); i++)
+        if (rom->crc1 == s_hackNames[i].crc1 && rom->crc2 == s_hackNames[i].crc2) name = s_hackNames[i].name;
+    for (i = 0; name[i] && n < 36 && n < outSize - 1; i++)
     {
-        char c = rom->name[i];
-        int ok = (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '-' || c == '_';
+        char c = name[i];
+        int ok = (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '-' || c == '_' || (c == '.' && name != rom->name);
         if (!ok) { space = n > 0; continue; }   // any other character becomes one space
         if (space && n < outSize - 2) out[n++] = ' ';
         space = 0;

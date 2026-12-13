@@ -68,6 +68,13 @@ struct H64Renderer
     // it whole may skip those strips' loads and rectangles (their state
     // commands still matter); else it ignores both calls.
     void (*background)(void *user, const H64RenderBg *bg);
+    // Optional, 16:9 widescreen only (options.gfxKeepOffscreen): the horizontal
+    // extent of the viewport the next HLE triangles are drawn through, in
+    // screen pixels (x0 = x1 = 0: none set). A widescreen renderer widens each
+    // view around its own centre (split screens). x0 > x1 (the extent is x1..x0):
+    // the projection is anamorphic, the game draws 16:9 already (its own 16:9
+    // setting): not to be narrowed.
+    void (*viewport)(void *user, float x0, float x1);
 };
 
 #endif

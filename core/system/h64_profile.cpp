@@ -75,7 +75,13 @@ static const GameProfile s_profiles[] = {
     // (0x257F80, 0x258800) and shows it for the whole battle: when the GPU
     // slot holding the player's one was reused, its box went black. The
     // small images go back to memory as soon as they are drawn.
-    { "NP3", "Pokemon Stadium 2", H64_GP_SMALL_TO_RDRAM },
+    // The player's picture is drawn in several passes with a copy back in
+    // between; selecting it again took a fresh, black slot (extra flag
+    // H64_GX_KEEP_EDRAM_SLOT). Keeping it, the menus' old 640-wide frames are
+    // no longer pushed out of the slots, and the Pokemon's textures, loaded
+    // from that memory, were copied back from them: black silhouettes. Only
+    // loads as wide as the image read it (the pictures reach memory anyway).
+    { "NP3", "Pokemon Stadium 2", H64_GP_SMALL_TO_RDRAM | H64_GP_COPY_BACK_SAME_WIDTH },
     // As Rogue Squadron: the intro draws 640x480 frames at 0x2D4000 and
     // 0x36A000, the fights load their text box and fighters' textures there
     // later. The old frames copied back over them drew both black (and cost
@@ -331,7 +337,10 @@ enum { H64_GX_SOFT_TINY = 1,    // options.gfxSoftTiny
        H64_GX_SCREEN_BLEND = 4096,    // options.gfxScreenBlend
        H64_GX_COPY_BACK_SAME_SIZE = 8192,    // options.gfxCopyBackSameSize
        H64_GX_BG_WHOLE = 16384,              // options.gfxBgWhole
-       H64_GX_FRAME_REUSE = 32768 };         // options.gfxFrameReuse
+       H64_GX_FRAME_REUSE = 32768,           // options.gfxFrameReuse
+       H64_GX_WS_HUD_CENTRE = 65536,         // options.gfxWsHudCentre
+       H64_GX_WS_AUTO = 131072,              // options.gfxWsAuto
+       H64_GX_KEEP_EDRAM_SLOT = 262144 };    // options.gfxKeepEdramSlot
 struct GameExtra { const char *code; u32 extra; };
 static const GameExtra s_extras[] = {
     // Each character's shaded palette is drawn into a 16x1 image, then loaded
@@ -339,6 +348,38 @@ static const GameExtra s_extras[] = {
     // it back (~10 a frame; Peach's castle in the prologue ran at ~20 VI/s).
     // The software RDP draws them in memory instead: nothing to copy back.
     { "NMQ", H64_GX_SOFT_TINY },
+    // 16:9: the radar's backing is a 3D object in front of the camera, which
+    // stays with the scene while Smart HUD moved the radar ring to the right
+    // edge (console, rs_user): the 2D stays gathered in the centre.
+    { "NRS", H64_GX_WS_HUD_CENTRE },
+    // 16:9: the automatic guPerspective patch (h64_ws_auto_new) gives the game
+    // a 16:9 projection (it culls with it: nothing missing at the sides);
+    // checked on the host (2-player views, Kokiri forest). Ocarina of Time
+    // versions with an entry in the built-in table use that one first.
+    // The views it does not reach stay narrowed (GoldenEye's split screens
+    // keep their own projection): the graphics HLE tells them apart.
+    { "NGE", H64_GX_WS_AUTO },
+    { "CZL", H64_GX_WS_AUTO },
+    { "NZL", H64_GX_WS_AUTO },
+    // The same, checked on the console from a title or demo scene each
+    // (2026-12-12, docs-local/widescreen_plan.md): the patched projection is
+    // the one their 3D uses and the picture is right. Not Chameleon Twist
+    // (its backdrop stays a 4:3 box in the middle).
+    { "NLC", H64_GX_WS_AUTO },   // Automobili Lamborghini
+    { "NBC", H64_GX_WS_AUTO },   // Blast Corps
+    { "NBL", H64_GX_WS_AUTO },   // Buck Bumble
+    { "NEG", H64_GX_WS_AUTO },   // Extreme-G
+    { "NGC", H64_GX_WS_AUTO },   // GT 64
+    { "NGM", H64_GX_WS_AUTO },   // Goemon's Great Adventure
+    { "NBA", H64_GX_WS_AUTO },   // NBA In the Zone '98
+    { "NH5", H64_GX_WS_AUTO },   // Nagano Winter Olympics '98
+    { "NSF", H64_GX_WS_AUTO },   // San Francisco Rush
+    { "NRU", H64_GX_WS_AUTO },   // San Francisco Rush 2049
+    { "NSK", H64_GX_WS_AUTO },   // Snowboard Kids
+    { "NSB", H64_GX_WS_AUTO },   // Twisted Edge Extreme Snowboarding
+    { "NWA", H64_GX_WS_AUTO },   // War Gods
+    { "NW8", H64_GX_WS_AUTO },   // Wayne Gretzky's 3D Hockey '98
+    { "NWG", H64_GX_WS_AUTO },   // Wayne Gretzky's 3D Hockey
     // Racers near the camera are drawn into 64x64 images first (filled with
     // a transparent colour, alpha bit 0), then shown as cut-out textures:
     // fills wrote alpha 1 and copy-backs forced it, black squares around them.
@@ -373,7 +414,8 @@ static const GameExtra s_extras[] = {
     // Each player's shadow: his silhouette drawn on the pitch as depth only,
     // then a dark quad as a decal (Z mode 3) over it. The GPU's decal test
     // only had the near side: the whole quad showed as a dark rectangle.
-    { "NJP", H64_GX_DECAL_STENCIL },
+    // + 16:9: the automatic guPerspective patch (h64_ws_auto_new; checked on a match state).
+    { "NJP", H64_GX_DECAL_STENCIL | H64_GX_WS_AUTO },
     // Stacked Deck: each card's shadow lies just under the card in Z mode
     // XLU; the depth bias that keeps OoT's paths on the ground brought the
     // shadows over the cards (dark cards; issue #23).
@@ -418,6 +460,8 @@ static const GameExtra s_extras[] = {
     // black frames (1.2 MB) into its RDRAM, over the mission's data: loading
     // it crashed the game at once (black screen).
     { "NSQ", H64_GX_COPY_BACK_SAME_SIZE | H64_GX_BG_WHOLE | H64_GX_FRAME_REUSE },
+    // Pokemon Stadium 2: the player's battle picture (see its profile).
+    { "NP3", H64_GX_KEEP_EDRAM_SLOT },
 };
 
 static void apply_idle_yield(H64System *sys);
@@ -460,6 +504,9 @@ void h64_apply_game_profile(H64System *sys)
     sys->options.gfxCopyBackSameSize = (extra & H64_GX_COPY_BACK_SAME_SIZE) != 0;
     sys->options.gfxBgWhole = (extra & H64_GX_BG_WHOLE) != 0;
     sys->options.gfxFrameReuse = (extra & H64_GX_FRAME_REUSE) != 0;
+    sys->options.gfxKeepEdramSlot = (extra & H64_GX_KEEP_EDRAM_SLOT) != 0;
+    sys->options.gfxWsHudCentre = (extra & H64_GX_WS_HUD_CENTRE) != 0;
+    sys->options.gfxWsAuto = (extra & H64_GX_WS_AUTO) != 0;
     // Star Revenge 4.9 (an SM64 hack, game code NSM like SM64 itself): ~40000
     // vertices and 18000 triangles a frame, the CPU waited ~15 ms a frame for
     // the display list's parse (41 VI/s on the user's state). Its lists live
@@ -471,6 +518,17 @@ void h64_apply_game_profile(H64System *sys)
     {
         sys->options.gfxLateParse = 1;
         H64_INFO("[profile] Star Revenge 4.9: late display list parse");
+    }
+    // Tomorrow Never Dies 64 (V4, a GoldenEye hack: header "GOLDENEYE", code
+    // NGE, so GoldenEye's profile applies): heavier levels, the display list
+    // parse takes ~5.4 ms a frame on the console and, with GoldenEye's short
+    // graphics task, the CPU waited ~4.5 ms a frame for it (49.6 VI/s on the
+    // user's state in Investigation). Late parse: 60.1 VI/s, no wrong guess
+    // logged. Only this ROM (header CRCs): GoldenEye keeps the normal parse.
+    if (sys->rom.crc1 == 0x7965FCBAu && sys->rom.crc2 == 0x8D4A1392u)
+    {
+        sys->options.gfxLateParse = 1;
+        H64_INFO("[profile] Tomorrow Never Dies 64: late display list parse");
     }
     if (name) H64_INFO("[profile] %s: flags %X%s", name, f, extra ? " (+ extra options)" : "");
 }
@@ -536,6 +594,13 @@ static void apply_idle_yield(H64System *sys)
     // behind on those reads (not exact: its interrupts can arrive up to a
     // slice later); the user's choice for this game only (2026-11-27).
     sys->options.rspLazyPiRead = sys->options.dpcMerge && !strcmp(sys->rom.name, "SSF2T64");
+    // Resident Evil 64 (libdragon) clears its depth buffer as libdragon does:
+    // depth image set to a dummy address, the depth buffer selected as the
+    // colour image, filled with 0xFFFC. The GPU took it for a colour fill and
+    // never cleared its depth: the characters were tested against their own
+    // earlier frames (missing limbs, holes, a character gone). Only this ROM
+    // (2026-12-13, the user's state re64_user1).
+    sys->options.gfxDepthClearAsColor = sys->options.dpcMerge && !strncmp(sys->rom.name, "RE64 MANSION", 12);
     for (i = 0; i < sizeof(s_countWait) / sizeof(s_countWait[0]); i++)
         if (!memcmp(sys->rom.gameCode, s_countWait[i].code, 3))
         {

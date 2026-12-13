@@ -145,7 +145,8 @@ private:
 struct GfxOp
 {
     u32 kind;    // 0: RDP command (words[index..index+count)), 1: triangle tris[index], 2: background
-                 // (H64RenderBg in words[index..index+count), count 0: its end; profile gfxBgWhole)
+                 // (H64RenderBg in words[index..index+count), count 0: its end; profile gfxBgWhole),
+                 // 3: viewport (words[index]: x0, x1 as float bits; 16:9 widescreen only)
     u32 index, count;
 };
 
@@ -193,6 +194,11 @@ struct H64Gfx
     u32 amOrg, amScale0, amScale1; // F3DAM: G_TEXTURE's w1, G_MW_FOG offsets 0x0C and 0x10 (see load_vertices)
     float vscale[4], vtrans[4];
     u32 vpGen;
+    u32 vpSent;                    // 16:9 widescreen: the vpGen whose viewport the renderer has (0: none this task)
+    // 16:9 widescreen: the projection is anamorphic (the game's own 16:9
+    // setting: a 16:9 view squeezed into a 4:3 viewport), see ws_classify;
+    // and the value the renderer was last sent with the viewport.
+    int projWide, projWideSent;
     // Per-task profiling sums, added to sys->prof once a task (written per
     // triangle and vertex, sys->prof's lines bounced between the CPU cores).
     u64 pTri, pNtri, pVtx, pNvtx, pNlight;               // changes with the viewport (GfxVtx.projGen)
@@ -297,6 +303,8 @@ struct H64GfxOut
     u8 *snapshot;                  // RDRAM-sized; only the task's load ranges are valid
     std::vector<u32> cpuRanges;    // start, end pairs: loaded colour image lines the CPU wrote since they were drawn
     std::vector<u32> cimgFresh;    // profile gfxCimgFromRdram: frames whose memory the CPU wrote (in the snapshot)
+    std::vector<u32> merged;       // start, end pairs (sorted, merged): the ranges the snapshot holds
+    std::vector<u32> pre;          // start, end pairs (sorted, merged): copied when the task started (h64_gfx_precopy)
 };
 
 // ---------------------------------------------------------------- memory
@@ -570,13 +578,63 @@ static inline void copy_rv(H64RenderVertex *o, const H64RenderVertex *i)
     o->s = i->s; o->t = i->t;
 }
 
+// 16:9 widescreen (gfxKeepOffscreen): the viewport's horizontal extent, in
+// screen pixels, before the triangles drawn through it, so that the renderer
+// widens each view around its own centre (split screens). x0 = x1 = 0: none
+// set. Not sent in 4:3: what a 4:3 renderer receives stays the same.
+static void out_viewport(H64Gfx *g)
+{
+    u32 index = g->words.size(), b0, b1;
+    float half = g->vscale[0] < 0 ? -g->vscale[0] : g->vscale[0];
+    float x0 = g->vtrans[0] - half, x1 = g->vtrans[0] + half;
+    u64 *d = g->words.add(1);
+    if (g->projWide && half > 0) { float t = x0; x0 = x1; x1 = t; }   // x0 > x1: already 16:9 (render/api.h)
+    GfxOp *op = g->ops.add(1);
+    if (!d || !op) { g->abort = 1; return; }
+    memcpy(&b0, &x0, 4);
+    memcpy(&b1, &x1, 4);
+    *d = ((u64)b0 << 32) | b1;
+    op->kind = 3;
+    op->index = index;
+    op->count = 1;
+    g->vpSent = g->vpGen;
+    g->projWideSent = g->projWide;
+}
+
+// 16:9 widescreen: whether the projection is anamorphic. A perspective
+// projection (possibly times the camera's rotation and translation: lengths
+// are kept) scales x by f / aspect and y by f; aspect over the viewport's own
+// width / height is 1 for a 4:3 picture and 4/3 when the game draws 16:9 into
+// its 4:3 viewport for a widescreen TV (its own 16:9 setting: GoldenEye,
+// Perfect Dark, Banjo-Tooie...). The renderer then neither narrows those
+// triangles nor pillarboxes their frame.
+static void ws_classify(H64Gfx *g)
+{
+    const float (*p)[4] = g->proj;
+    float c0 = p[0][0] * p[0][0] + p[1][0] * p[1][0] + p[2][0] * p[2][0];
+    float c1 = p[0][1] * p[0][1] + p[1][1] * p[1][1] + p[2][1] * p[2][1];
+    float c3 = p[0][3] * p[0][3] + p[1][3] * p[1][3] + p[2][3] * p[2][3];
+    float vx = g->vscale[0] < 0 ? -g->vscale[0] : g->vscale[0], vy = g->vscale[1] < 0 ? -g->vscale[1] : g->vscale[1];
+    float k2;
+    g->projWide = 0;
+    if (c3 < 1e-6f || c0 < 1e-12f || vx < 1.0f || vy < 1.0f) return;   // not a perspective projection, or no viewport
+    k2 = c1 / c0 * (vy * vy) / (vx * vx);                               // (aspect / viewport aspect) squared
+    // 4/3 within a few %: Rogue Squadron's 1.38 projection into its 512 x 448
+    // frame (pixels narrower than square) gives 1.21, a plain 4:3 picture.
+    g->projWide = k2 > 1.27f * 1.27f && k2 < 1.42f * 1.42f;
+}
+
 // A new triangle at the end of the lists (vertices to fill in).
 static GfxTri *new_tri(H64Gfx *g, u32 flags)
 {
     static GfxTri s_dummy;   // out of memory: written, never sent (the task aborts)
-    u32 n = g->tris.size();
-    GfxTri *t = g->tris.add(1);
-    GfxOp *op = g->ops.add(1);
+    u32 n;
+    GfxTri *t;
+    GfxOp *op;
+    if ((g->vpSent != g->vpGen || g->projWideSent != g->projWide) && g->sys->options.gfxKeepOffscreen) out_viewport(g);
+    n = g->tris.size();
+    t = g->tris.add(1);
+    op = g->ops.add(1);
     if (!t || !op) { g->abort = 1; return &s_dummy; }
     g->fbCandOther++;
     t->flags = flags;
@@ -849,6 +907,7 @@ static void update_combined(H64Gfx *g)
     {
         mat_mul(g->combined, g->mv[g->mvi], g->proj);
         g->combinedValid = 1;
+        if (g->sys->options.gfxKeepOffscreen) ws_classify(g);
     }
 }
 
@@ -1128,7 +1187,7 @@ static void load_vertices_plain(H64Gfx *g, const float m[4][4], float ldir[][3],
     GfxVtx *v = &g->vtx[v0], *end = v + n;
     const float texS = g->texScaleS, texT = g->texScaleT, fogMul = g->fogMul, fogOff = g->fogOff, cr = g->clipRatio;
     const float vs0 = g->vscale[0], vs1 = g->vscale[1], vs2 = g->vscale[2], vt0 = g->vtrans[0], vt1 = g->vtrans[1], vt2 = g->vtrans[2];
-    const float xc = g->sys->options.gfxKeepOffscreen ? 0.75f : 1.0f;   // 16:9 widescreen: see the general loop
+    const float xc = g->sys->options.gfxKeepOffscreen && !g->sys->options.gfxWsNative && !g->projWide ? 0.75f : 1.0f;   // 16:9 widescreen: see the general loop
     const float m00 = m[0][0], m01 = m[0][1], m02 = m[0][2], m03 = m[0][3], m10 = m[1][0], m11 = m[1][1], m12 = m[1][2], m13 = m[1][3];
     const float m20 = m[2][0], m21 = m[2][1], m22 = m[2][2], m23 = m[2][3], m30 = m[3][0], m31 = m[3][1], m32 = m[3][2], m33 = m[3][3];
     const int fog = (gm & GM_FOG) != 0, noNear = g->uc->noNear, f3x = g->uc->f3x;
@@ -1323,7 +1382,7 @@ static void load_vertices_body(H64Gfx *g, u32 phys, u32 n, u32 v0, int fmt)
             gg = rdf8(g, c + 1);
             b = rdf8(g, c + 2);
         }
-        const float xc = g->sys->options.gfxKeepOffscreen ? 0.75f : 1.0f;   // 16:9 widescreen: see the clip tests
+        const float xc = g->sys->options.gfxKeepOffscreen && !g->sys->options.gfxWsNative && !g->projWide ? 0.75f : 1.0f;   // 16:9 widescreen: see the clip tests
         // From here on, no memory read can alias what is computed.
         x = px * m[0][0] + py * m[1][0] + pz * m[2][0] + m[3][0];
         y = px * m[0][1] + py * m[1][1] + pz * m[2][1] + m[3][1];
@@ -1414,6 +1473,7 @@ static void load_vertices_body(H64Gfx *g, u32 phys, u32 n, u32 v0, int fmt)
         }
         // 16:9 widescreen draws 4/3 as wide: x is tested against that width
         // (G_CULLDL dropped objects in the extra width; GLideN64 does the same).
+        // Not with the game's widescreen patch (gfxWsNative): its projection is 16:9 already.
         const float xw = x * xc;
         if (xw > w) clip |= CL_POSX;
         if (xw < -w) clip |= CL_NEGX;
@@ -1878,6 +1938,7 @@ static void set_viewport(H64Gfx *g, u32 addr)
     g->vtrans[2] = rd16(g, a + 12);
     g->vtrans[3] = rd16(g, a + 14);
     if (++g->vpGen == 0) g->vpGen = 1;
+    if (g->sys->options.gfxKeepOffscreen) ws_classify(g);
 }
 
 static void set_light(H64Gfx *g, u32 addr, int n)
@@ -3153,10 +3214,11 @@ static void bg_1cyc(H64Gfx *g, u32 addr)
     imageX %= imageW * 32;
     imageY %= imageH * 32;
     // The microcode's lines are imageW texels rounded down to 8 bytes apart
-    // (GLideN64 BgRect1CycStripped: D2): Pokemon Puzzle League's 321-texel
-    // pictures came out sheared. Only for the S2DEX 1.x profile games.
+    // (GLideN64 BgRect1CycStripped: D2): Pokemon Puzzle League's and Worms
+    // Armageddon's 321-texel pictures came out sheared. S2DEX 1.x and S2DEX2
+    // alike (the S2DEX2 2.08 LLE stream loads Worms' lines 320 bytes apart).
     strideW = imageW;
-    if (g->sys->options.gfxS2dex1 && (u32)imageW * bpp >= 64) strideW = (s32)(((u32)imageW * bpp / 64) * 64 / bpp);
+    if ((u32)imageW * bpp >= 64) strideW = (s32)(((u32)imageW * bpp / 64) * 64 / bpp);
     // Profile gfxBgWhole: a picture that does not wrap is also described whole.
     int whole = g->sys->options.gfxBgWhole && !flipS && imageX + (s32)(((s64)frameW * scaleW) / 128) <= imageW * 32 &&
                 imageY + (s32)(((s64)frameH * scaleH) / 128) <= imageH * 32;
@@ -4371,6 +4433,8 @@ H64Gfx *h64_gfx_create(H64System *sys)
     memset(g->lookat, 0, sizeof(g->lookat));
     memset(g->vscale, 0, sizeof(g->vscale));
     g->vpGen = 1;
+    g->vpSent = 0;
+    g->projWide = g->projWideSent = 0;
     g->pTri = g->pNtri = g->pVtx = g->pNvtx = g->pNlight = 0;
     memset(g->vtrans, 0, sizeof(g->vtrans));
     g->clipRatio = 2.0f;   // the microcodes' default (FRUSTRATIO_2)
@@ -4447,6 +4511,17 @@ static void flush_lists(H64System *sys, const PodVec<u64> &words, const PodVec<G
         {
             // Profile gfxBgWhole: only for a renderer that takes it.
             if (r && r->background) r->background(r->user, op->count ? (const H64RenderBg *)&words[op->index] : 0);
+            continue;
+        }
+        if (op->kind == 3)
+        {
+            // 16:9 widescreen: the viewport of the triangles that follow.
+            u64 w = words[op->index];
+            u32 b0 = (u32)(w >> 32), b1 = (u32)w;
+            float x0, x1;
+            memcpy(&x0, &b0, 4);
+            memcpy(&x1, &b1, 4);
+            if (r && r->viewport) r->viewport(r->user, x0, x1);
             continue;
         }
         if (op->kind == 0)
@@ -4581,8 +4656,9 @@ int h64_gfx_package(H64System *sys, H64Gfx *g, H64GfxOut *out)
         // texels many times (Conker's cutscenes: thousands of loads a frame).
         u64 t0 = h64_prof_now(sys);
         std::vector<u64> &r = g->rangeSort;
-        size_t n = 0;
+        size_t n = 0, p = 0;
         r.clear();
+        out->merged.clear();
         for (k = 0; k + 1 < g->loadRanges.size(); k += 2) r.push_back((u64)g->loadRanges[k] << 32 | g->loadRanges[k + 1]);
         std::sort(r.begin(), r.end());
         while (n < r.size())
@@ -4590,14 +4666,57 @@ int h64_gfx_package(H64System *sys, H64Gfx *g, H64GfxOut *out)
             u32 lo = (u32)(r[n] >> 32), hi = (u32)r[n];
             for (n++; n < r.size() && (u32)(r[n] >> 32) <= hi; n++)
                 if ((u32)r[n] > hi) hi = (u32)r[n];
-            memcpy(out->snapshot + lo, sys->rdram + lo, hi - lo);
+            out->merged.push_back(lo);
+            out->merged.push_back(hi);
+            {
+                // Only what h64_gfx_precopy did not take when the task started.
+                u32 a = lo;
+                while (p + 1 < out->pre.size() && out->pre[p + 1] <= a) p += 2;
+                while (a < hi)
+                {
+                    u32 b = hi;
+                    if (p + 1 < out->pre.size() && out->pre[p] <= a)
+                    {
+                        // A taken range ending past hi may cover the next one too.
+                        if (out->pre[p + 1] > hi) a = hi;
+                        else { a = out->pre[p + 1]; p += 2; }
+                        continue;
+                    }
+                    if (p + 1 < out->pre.size() && out->pre[p] < hi) b = out->pre[p];
+                    memcpy(out->snapshot + a, sys->rdram + a, b - a);
+                    a = b;
+                }
+            }
             cimg_check(g, lo, hi, out->cpuRanges);
             sys->prof[H64_PROF_SNAP_BYTES] += hi - lo;
         }
         sys->prof[H64_PROF_GFX_SNAPSHOT] += h64_prof_now(sys) - t0;
     }
     g->loadRanges.clear();   // a streamed task's next part starts its own
+    out->pre.clear();
     return mustSync;
+}
+
+// Late parse on a game that rewrites textures soon after starting a task
+// (GoldenEye's blood, ~150000 cycles in: profile gfxShortTask): the parse,
+// done a whole frame later, would snapshot the new texels (red lines in
+// Tomorrow Never Dies 64's intro). So the CPU thread copies the previous
+// task's texture ranges into this task's snapshot when it starts; the parse
+// copies only the ranges it finds beyond them.
+void h64_gfx_precopy(H64System *sys, H64GfxOut *out, const H64GfxOut *prev)
+{
+    size_t k;
+    u64 t0 = h64_prof_now(sys);
+    out->pre.clear();
+    if (!out->snapshot) out->snapshot = (u8 *)h64_big_alloc(H64_RDRAM_SIZE);
+    if (!out->snapshot || !prev) return;
+    for (k = 0; k + 1 < prev->merged.size(); k += 2)
+    {
+        memcpy(out->snapshot + prev->merged[k], sys->rdram + prev->merged[k], prev->merged[k + 1] - prev->merged[k]);
+        sys->prof[H64_PROF_SNAP_BYTES] += prev->merged[k + 1] - prev->merged[k];
+    }
+    out->pre = prev->merged;
+    sys->prof[H64_PROF_GFX_SNAPSHOT] += h64_prof_now(sys) - t0;
 }
 
 void h64_gfx_render(H64System *sys, H64Gfx *g, H64GfxOut *out)

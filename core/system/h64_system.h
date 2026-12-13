@@ -108,6 +108,9 @@ struct H64Options
                             // clip ratio's guard band and take clipped vertices' fog from their depth, as the
                             // microcodes do
     int gfxKeepOffscreen;   // 16:9 widescreen: gfxViewportClip off (more than the viewport is shown)
+    int gfxWsNative;        // 16:9 widescreen through the game's own patch (sys->wsPatch): its 3D is already 16:9
+    int gfxWsHudCentre;     // 16:9 (game profile): the 2D gathered in the centre, never Smart HUD (3D parts of the HUD)
+    int gfxWsAuto;          // 16:9 (game profile): the automatic guPerspective patch is right for this game (sys->wsAuto)
     int gfxOtherModeInit;   // graphics HLE (game profile): each task starts from the microcode's other modes
     int gfxNoOmInitF3dex2;  // graphics HLE: F3DEX2 tasks keep the previous modes (before 2026-11-22; h64test --no-om-init)
     int gfxNoCopyBack;      // GPU renderer (game profile): frames it drew are never copied back for texture loads
@@ -153,6 +156,8 @@ struct H64Options
     int gfxBgWhole;         // graphics HLE + a GPU renderer that takes it (game profile): each S2DEX background
                             // (G_BG_1CYC, G_BG_COPY) is also described whole to the renderer, which may draw it as one
                             // picture instead of its strips (StarCraft 64's menus: ~600 strips a frame, 30 VI/s)
+    int gfxDepthClearAsColor;   // GPU renderer (game profile): a 0xFFFC fill of the EDRAM's depth image as a colour image clears the depth
+    int gfxKeepEdramSlot;   // GPU renderer (game profile): an image the EDRAM target holds is selected again even if never resolved
     int gfxFrameReuse;      // GPU renderer (game profile): the game's frames of one size lie in the memory of its frames
                             // of another size and it keeps data there meanwhile (StarCraft 64: 640x480 menus, 320x240
                             // missions): a colour image being drawn drops the frame slots it overlaps, and a save state
@@ -274,6 +279,8 @@ struct H64System
     void (*aiSink)(void *user, const u8 *samples, u32 len, u32 rate);
     void *aiUser;
     struct H64CheatList *cheats;   // optional (core/cheat/h64_cheat.h, owned by the platform): run at each VI event
+    struct H64CheatList *wsPatch;  // optional: the game's 16:9 widescreen patch (h64_ws_patch_new), run with them
+    int wsAuto;                    // 1: automatic 16:9 wanted (h64_ws_auto_new at VI 30, then 2)
     void (*viHook)(H64System *sys);   // optional: called at each VI event, after the cheats (achievements)
     // optional (test tools): an RSP task the LLE runs starts (1) or the RSP halts (0)
     void (*rspTaskHook)(H64System *sys, int start);

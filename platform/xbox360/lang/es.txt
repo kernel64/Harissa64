@@ -37,8 +37,18 @@ FPS_ALL = FPS, CPU, RAM, resolución
 
 # ---- Ajustes, página Gráficos ----
 PRESET = Preajuste
+ASPECT = Formato de imagen
 RESOLUTION = Resolución
 STRETCH = Estirar a 16:9
+HUD_POS = HUD en 16:9
+HUD_EDGES = En los lados
+HUD_CENTRE = En el centro
+HUD_STRETCHED = Estirado
+WS_PATCH = Parche 16:9 del juego
+PILLAR = Fondos fijos en 16:9
+PILLAR_SOFT = Bordes suaves
+PILLAR_BLACK = Bordes negros
+PILLAR_OFF = Ensanchados
 PIC_SIZE = Tamaño de imagen
 PIC_LR = Imagen izq./der.
 PIC_UD = Imagen arriba/abajo
@@ -274,6 +284,10 @@ NO_STATE = No hay estado en la ranura %d
 STATE_LOAD_FAILED = Estado %d: no se puede cargar
 STATE_LOADED = Estado %d cargado
 SLOT = Ranura %d
+SLOT_SAVED = Ranura %d (ocupada)
+SLOT_EMPTY = Ranura %d (vacía)
+SAVED = Ocupada
+EMPTY = Vacía
 KEEP_HOLDING = Mantén BACK: lista de juegos
 NOT_SAVED_SCRIPT = No guardado: iniciado por rom= o un script
 SAVED_ALL = Guardado para todos los juegos

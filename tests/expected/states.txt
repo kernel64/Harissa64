@@ -55,9 +55,12 @@ mp3_frigid|render=3E77B380 cpu=8EFF9858 ram=6766C739
 mp3_stacked|render=5BD2F27D cpu=D26DB2EA ram=0CBDBD01
 oot_kokiri|render=D43809B3 cpu=580A776E ram=3E046E59
 pm_house|render=81E4E5DE cpu=D845A5D0 ram=992074EA
+ps2_user1|render=A7B9530F cpu=C4EB8A5D ram=797D4231
+ps2_user2|render=CBA1B515 cpu=4576E1EF ram=53E5241E
 re2_intro_user|render=BE6F57D1 cpu=D17E60A0 ram=B2755734
 re2_street|render=174509B2 cpu=A8019CCE ram=AE02289F
 re2_user1|render=B0DE2BBC cpu=CBFED216 ram=2A62075B
+re64_user1|render=D03FA5DC cpu=70833CC6 ram=32837E86
 rs_issue31|render=8D578725 cpu=9AA5EEC6 ram=FE1FCBD4
 rs_user|render=436F67A1 cpu=28018D86 ram=B12680D6
 sc_advisor|render=B0AEA593 cpu=6F70E2BC ram=E4EAC287
@@ -71,7 +74,13 @@ ssf2t_fight1|render=AE0721B3 cpu=5F064A2F ram=EC259FFB
 tennis_match|render=008BD77A cpu=7899AC49 ram=91D5CFAC
 tennis_power|render=C566D5E7 cpu=DD55FAE7 ram=2F38A7F2
 tennis_replay|render=16F5E683 cpu=68B2FEBF ram=5168994D
+tnd_user1|render=95E4797A cpu=B3BBEEF5 ram=976B0FFB
 v8_logo|render=155324C1 cpu=3B48A461 ram=1B403A16
 v8_quest|render=254FDE65 cpu=338DFF6A ram=D3FB9B93
 v8_race|render=C98129B2 cpu=BBAEF152 ram=03206453
+worms_menu|render=FF2B53B9 cpu=7B5288E7 ram=3B9831D1
+ws_mk64_1p|render=6968C8A1 cpu=30F03293 ram=FD1E0564
+ws_mk64_4p|render=62667A00 cpu=6135FBF3 ram=364C6C8D
+ws_oot_pause|render=C2BF8013 cpu=2508076B ram=7F654CF6
+ws_sm64|render=BCF621B5 cpu=D9B82AC2 ram=0D400798
 yoshi_level|render=147D3A4C cpu=B53E3086 ram=AB8219E6

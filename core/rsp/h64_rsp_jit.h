@@ -38,5 +38,7 @@ void h64_rsp_jit_free(H64System *sys);
 const H64RspJitStats *h64_rsp_jit_stats(const H64System *sys);
 // Debugging: every block entered alone and checked against the interpreter (slow).
 void h64_rsp_jit_set_check(H64System *sys, int on);
+// 0: the multiplies, element loads/stores and moves of the vector unit are interpreted too (A/B checks).
+void h64_rsp_jit_set_vnative(H64System *sys, int on);
 
 #endif

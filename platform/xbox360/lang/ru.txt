@@ -37,8 +37,18 @@ FPS_ALL = FPS, CPU, RAM, разрешение
 
 # ---- Настройки, страница «Графика» ----
 PRESET = Пресет
+ASPECT = Формат кадра
 RESOLUTION = Разрешение
 STRETCH = Растянуть до 16:9
+HUD_POS = Интерфейс в 16:9
+HUD_EDGES = По краям
+HUD_CENTRE = По центру
+HUD_STRETCHED = Растянут
+WS_PATCH = Патч игры для 16:9
+PILLAR = Фоны-картинки в 16:9
+PILLAR_SOFT = Мягкие края
+PILLAR_BLACK = Чёрные края
+PILLAR_OFF = Растянуть
 PIC_SIZE = Размер картинки
 PIC_LR = Картинка влево/вправо
 PIC_UD = Картинка вверх/вниз
@@ -274,6 +284,10 @@ NO_STATE = В слоте %d нет состояния
 STATE_LOAD_FAILED = Состояние %d: не удалось загрузить
 STATE_LOADED = Состояние %d загружено
 SLOT = Слот %d
+SLOT_SAVED = Слот %d (занят)
+SLOT_EMPTY = Слот %d (пусто)
+SAVED = Занят
+EMPTY = Пусто
 KEEP_HOLDING = Держите BACK: список игр
 NOT_SAVED_SCRIPT = Не сохранено: запуск через rom= или скрипт
 SAVED_ALL = Сохранено для всех игр

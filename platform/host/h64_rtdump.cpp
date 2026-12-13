@@ -216,6 +216,18 @@ void h64_rtdump_triangle(H64System *sys, const H64RenderVertex *a, const H64Rend
     s_rec.triangles++;
 }
 
+void h64_rtdump_viewport(H64System *sys, float x0, float x1)
+{
+    u32 b0, b1;
+    if (!s_rec.f || !s_rec.started || s_rec.done) return;
+    before_command(sys);
+    memcpy(&b0, &x0, 4);
+    memcpy(&b1, &x1, 4);
+    put(H64_RT_VIEWPORT);
+    put(b0);
+    put(b1);
+}
+
 void h64_rtdump_vi(H64System *sys)
 {
     u32 k;
@@ -281,6 +293,7 @@ int h64_rtdump_tris(int argc, char **argv)
         else if (cmd == 2) len = 12 + 4 * (size_t)le32(in, p + 8);
         else if (cmd == 3) len = 12;
         else if (cmd == H64_RT_HLE_TRIANGLE) len = 4 + 33 * 4;
+        else if (cmd == H64_RT_VIEWPORT) len = 12;
         if (p + len > in.size()) { fprintf(stderr, "truncated record at %u\n", (u32)p); return 1; }
         out.insert(out.end(), in.begin() + p, in.begin() + p + len);
         // A recorded scene has the triangle command (0x08-0x0F) right after; any other command

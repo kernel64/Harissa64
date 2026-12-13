@@ -91,6 +91,8 @@ def parse_scene(path):
             pos += 8
         elif rec == 0x48:
             pos += 33 * 4
+        elif rec == 0x49:   # viewport (16:9 recordings)
+            pos += 8
         elif rec == 4:
             frame += 1
         elif rec == 6:

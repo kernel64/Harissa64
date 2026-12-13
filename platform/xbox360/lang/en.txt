@@ -47,8 +47,18 @@ FPS_ALL = FPS, CPU, RAM, resolution
 
 # ---- Settings, Graphics page ----
 PRESET = Preset
+ASPECT = Aspect ratio
 RESOLUTION = Resolution
 STRETCH = Stretch to 16:9
+HUD_POS = HUD in 16:9
+HUD_EDGES = Sides
+HUD_CENTRE = Centre
+HUD_STRETCHED = Stretched
+WS_PATCH = 16:9 game patch
+PILLAR = Picture backgrounds in 16:9
+PILLAR_SOFT = Soft sides
+PILLAR_BLACK = Black sides
+PILLAR_OFF = Widened
 PIC_SIZE = Picture size
 PIC_LR = Picture left/right
 PIC_UD = Picture up/down
@@ -288,6 +298,10 @@ NO_STATE = No state in slot %d
 STATE_LOAD_FAILED = State %d: cannot load it
 STATE_LOADED = State %d loaded
 SLOT = Slot %d
+SLOT_SAVED = Slot %d (saved)
+SLOT_EMPTY = Slot %d (empty)
+SAVED = Saved
+EMPTY = Empty
 KEEP_HOLDING = Keep holding BACK: ROM list
 NOT_SAVED_SCRIPT = Not saved: started by rom= or a script
 SAVED_ALL = Saved for all games

@@ -239,14 +239,14 @@ def main():
                          ("LANGUAGE", names, 1), ("ART_DOWNLOADS", onoff, 1), ("ART_ALL", [], 1), ("SAVE_ALL", [], 1),
                          ("SAVE_GAME", [], 1), ("BACK", [], 1)],
             "graphics": [("PRESET", [t["PRESET_ORIGINAL"], t["PRESET_ENHANCED"], t["PRESET_SMOOTH"], t["PRESET_CRT"], t["CUSTOM"]], 1),
-                         ("RESOLUTION", [t["RES_NATIVE"], "HD 1280x720 (16:9)"], 1), ("STRETCH", onoff, 1), ("PIC_SIZE", ["100%"], 1),
+                         ("ASPECT", ["16:9"], 1), ("RESOLUTION", [t["RES_NATIVE"], "HD 1280x720"], 1), ("STRETCH", onoff, 1), ("PIC_SIZE", ["100%"], 1),
                          ("PIC_LR", ["+160"], 1), ("PIC_UD", ["+120"], 1),
                          ("BRIGHTNESS", [t["NORMAL"], t["LIGHTER"], t["MUCH_LIGHTER"]], 1), ("VSYNC", onoff, 1), ("ANTIFLICKER", onoff, 1),
                          ("TEXFILTER", [t["FILTER_3POINT"], t["FILTER_BILINEAR"], t["FILTER_NEAREST"]], 1), ("FXAA", onoff, 1),
                          ("SHARPEN", [t["OFF"], t["LOW"], t["HIGH"]], 1), ("BLUR", [t["OFF"], t["SOFT"], t["STRONG"]], 1),
                          ("SCREEN_EFFECT", [t["SCREEN_NONE"], t["SCANLINES"], t["CRT"], t["CRT_CURVED"], t["LCD_GRID"], t["LIGHT_SCANLINES"]], 1),
                          ("BACK", [], 1)],
-            "pause": [("RESUME", [], 1), ("SAVE_STATE", [], 1), ("LOAD_STATE", [], 1), ("STATE_SLOT", ["9"], 1), ("CHEATS", [], 1), ("ACHIEVEMENTS", [], 1), ("SETTINGS", [], 1),
+            "pause": [("RESUME", [], 1), ("SAVE_STATE", [], 1), ("LOAD_STATE", [t["EMPTY"]], 0), ("STATE_SLOT", ["9 \u00b7 " + t["SAVED"], "9 \u00b7 " + t["EMPTY"]], 1), ("CHEATS", [], 1), ("ACHIEVEMENTS", [], 1), ("SETTINGS", [], 1),
                       ("RESET_GAME", [], 1), ("BACK_TO_LIST", [], 1), ("QUIT_DASHBOARD", [], 1)],
         }
         # UiMenuDraw: a 660-pixel panel, labels 44 pixels in, values 40 from the right, some room between.
@@ -318,7 +318,7 @@ def main():
                     "HD_CHIP_FAILED"):
             check(code, "pill " + key, width(t[key].replace("%u", "100").replace("%%", "%"), 15, True) + 30 + 16, 260)
         for key in ("UPDATE_AVAILABLE", "NO_DOWNLOADS", "GETTING_ART", "ART_DONE_LOST", "STATE_SAVED", "STATE_WRITE_FAILED", "NO_STATE",
-                    "STATE_LOAD_FAILED", "STATE_LOADED", "KEEP_HOLDING", "NOT_SAVED_SCRIPT", "SAVED_ALL", "SAVED_GAME",
+                    "STATE_LOAD_FAILED", "STATE_LOADED", "SLOT_SAVED", "SLOT_EMPTY", "KEEP_HOLDING", "NOT_SAVED_SCRIPT", "SAVED_ALL", "SAVED_GAME",
                     "SETTINGS_WRITE_FAILED", "GAME_RESET"):
             check(code, "toast " + key, width(t[key], 21, False) + 72, 1280 - 128)
         # Update window (xb_menu.cpp update_panel): 900 wide, text 48 in on each side.

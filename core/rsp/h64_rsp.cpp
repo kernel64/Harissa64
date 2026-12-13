@@ -536,6 +536,11 @@ static void execute(H64System *sys, u32 op, u32 pc)
     r[0] = 0;
 }
 
+#ifndef _XBOX
+// h64test --rsp-prof: called with each instruction the interpreter runs (host builds only).
+void (*h64_rsp_prof_hook)(u32 pc, u32 op);
+#endif
+
 static void exec_next(H64System *sys, u32 op)
 {
     H64Rsp *rsp = &sys->rsp;
@@ -544,6 +549,9 @@ static void exec_next(H64System *sys, u32 op)
     rsp->nextPc = (rsp->nextPc + 4) & 0xFFF;
     execute(sys, op, pc);
     rsp->instructions++;
+#ifndef _XBOX
+    if (h64_rsp_prof_hook) h64_rsp_prof_hook(pc, op);
+#endif
 }
 
 void h64_rsp_step(H64System *sys)

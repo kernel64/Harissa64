@@ -111,6 +111,9 @@ struct H64RspJit
     RspBlock *loopBlock;    // the last pure self loop left in this catch-up, and the registers then
     u32 loopR[32];
     int check;
+    u32 *mulFn[16];         // shared routines: the multiplies by function & 15 (emit_mul_routine)
+    u32 *copyFn[4];         // element copies: [1..3] 2/4/8 bytes, [0] LPV (emit_copy_routine)
+    int vnative;            // more of the vector unit natively (multiplies, loads/stores, moves); 0: the interpreter
     int vmx;                // the vector registers, accumulator and DMEM are 16-byte aligned: VMX code for the hot vector ops
     u8 *selMem, *sel;       // element-selector permute masks (16 x 16 bytes, 16-byte aligned)
 };
@@ -679,6 +682,349 @@ static void emit_ssv(Gen *g, u32 op, u32 pc)
     ppc_patch_here(c, done);
 }
 
+// ---- More of the vector unit natively (2026-12-13, Resident Evil 64) ----
+// RE64's RSP code (libdragon's rspq with its own 3D overlay) runs ~300000
+// vector instructions a frame: each through the interpreter cost ~380 ns on
+// the console. Exactly as h64_rsp_vu.cpp; `vnative` (ini rspvec=0, h64test
+// --no-rsp-vec) leaves them to the interpreter (A/B checks).
+enum { VADDSHS = 832, VSUBSHS = 1856, VSUBUHM = 1088, VCMPEQUH = 70, VNOR = 1284 };
+
+// The multiplies (VMULF, VMACF, VMUDL/M/N/H, VMADL/M/N/H), lane by lane in
+// scalar PowerPC (Xenon's VMX has no integer multiplies), in shared routines
+// emitted once (emit_mul_routine): inline, ~200 words each filled RE64's
+// 2 MB of RSP code within seconds (flushed 27 times in 2 s). The
+// accumulator stays in H64Rsp: one lane's store and the next instruction's
+// load of it are a whole vector op apart (no load-hit-store stall).
+static int mad_scalar_op(const H64RspJit *j, u32 op)
+{
+    u32 f = op & 0x3F;
+    if (!j->vnative || (op >> 26) != 0x12 || !(op & 0x02000000u)) return 0;
+    return f == 0x00 || f == 0x08 || (f >= 0x04 && f <= 0x07) || (f >= 0x0C && f <= 0x0F);
+}
+
+// Routine for function f: r3 = &vs, r4 = &vt, r5 = &vd, r6 = 2 * the
+// element each lane of vt reads (H64Rsp.jitSel[e]); uses r0, r7..r12, cr0.
+static void emit_sat_lane(H64PpcCode *c, u32 in, u32 test, s32 neg, s32 pos, s32 vdOff)
+{
+    u32 bpos, bneg, d1, d2;
+    ppc_cmpwi(c, 0, test, 32767);
+    bpos = ppc_bc_fwd(c, 12, 0, PPC_GT);
+    ppc_cmpwi(c, 0, test, -32768);
+    bneg = ppc_bc_fwd(c, 12, 0, PPC_LT);
+    ppc_sth(c, in, vdOff, 5);
+    d1 = ppc_b_fwd(c);
+    ppc_patch_here(c, bpos);
+    ppc_li(c, 0, pos);
+    ppc_sth(c, 0, vdOff, 5);
+    d2 = ppc_b_fwd(c);
+    ppc_patch_here(c, bneg);
+    ppc_li(c, 0, neg);
+    ppc_sth(c, 0, vdOff, 5);
+    ppc_patch_here(c, d1);
+    ppc_patch_here(c, d2);
+}
+
+static void emit_mul_routine(H64PpcCode *c, u32 f)
+{
+    u32 n, kind = f & 3, mad = (f & 8) != 0, frac = (f & 7) == 0;   // frac: VMULF / VMACF
+    for (n = 0; n < 8; n++)
+    {
+        s32 o2 = 2 * (s32)n, hOff = OFF(acch) + o2, mOff = OFF(accm) + o2, lOff = OFF(accl) + o2;
+        ppc_lbz(c, 7, (s32)n, 6);
+        if (frac)
+        {
+            // acc = 2 * vs * vte + (VMULF 0x8000 | VMACF acc); result acch:accm clamped
+            ppc_lha(c, 8, o2, 3);
+            ppc_lhax(c, 9, 4, 7);
+            ppc_mulld(c, 10, 8, 9);
+            ppc_add(c, 10, 10, 10);
+            if (!mad)
+            {
+                ppc_addi(c, 10, 10, 0x4000);
+                ppc_addi(c, 10, 10, 0x4000);
+            }
+        }
+        else if (kind == 3 && mad)
+        {
+            // VMADH: acch:accm += vs * vte (32 bits), accl kept; result clamped from accm
+            ppc_lhz(c, 11, hOff, JR_RSP);
+            ppc_lhz(c, 12, mOff, JR_RSP);
+            ppc_lha(c, 8, o2, 3);
+            ppc_lhax(c, 9, 4, 7);
+            ppc_rlwinm(c, 11, 11, 16, 0, 15);
+            ppc_or(c, 11, 11, 12);
+            ppc_mullw(c, 10, 8, 9);
+            ppc_add(c, 11, 11, 10);
+            ppc_sth(c, 11, mOff, JR_RSP);
+            ppc_rlwinm(c, 12, 11, 16, 16, 31);
+            ppc_sth(c, 12, hOff, JR_RSP);
+            ppc_extsw(c, 12, 11);
+            emit_sat_lane(c, 11, 12, -32768, 0x7FFF, o2);
+            continue;
+        }
+        else if (kind == 3)
+        {
+            // VMUDH: acc = (vs * vte) << 16; result clamped from accm
+            ppc_lha(c, 8, o2, 3);
+            ppc_lhax(c, 9, 4, 7);
+            ppc_mullw(c, 10, 8, 9);
+            ppc_sth(c, JR_ZERO, lOff, JR_RSP);
+            ppc_sth(c, 10, mOff, JR_RSP);
+            ppc_rlwinm(c, 11, 10, 16, 16, 31);
+            ppc_sth(c, 11, hOff, JR_RSP);
+            ppc_extsw(c, 11, 10);
+            emit_sat_lane(c, 10, 11, -32768, 0x7FFF, o2);
+            continue;
+        }
+        else if (kind == 0)
+        {
+            // L: (u16 * u16) >> 16
+            ppc_lhz(c, 8, o2, 3);
+            ppc_lhzx(c, 9, 4, 7);
+            ppc_mullw(c, 10, 8, 9);
+            ppc_rlwinm(c, 10, 10, 16, 16, 31);
+        }
+        else
+        {
+            // M: s16 * u16, N: u16 * s16 (64 bits)
+            if (kind == 1) { ppc_lha(c, 8, o2, 3); ppc_lhzx(c, 9, 4, 7); }
+            else { ppc_lhz(c, 8, o2, 3); ppc_lhax(c, 9, 4, 7); }
+            ppc_mulld(c, 10, 8, 9);
+        }
+        if (mad)
+        {
+            // r10 += acch:accm:accl (only the low 48 bits are kept)
+            ppc_lhz(c, 11, hOff, JR_RSP);
+            ppc_lhz(c, 12, mOff, JR_RSP);
+            ppc_lhz(c, 0, lOff, JR_RSP);
+            ppc_sldi(c, 11, 11, 32);
+            ppc_rlwinm(c, 12, 12, 16, 0, 15);
+            ppc_or(c, 11, 11, 12);
+            ppc_or(c, 11, 11, 0);
+            ppc_add(c, 10, 10, 11);
+        }
+        ppc_sth(c, 10, lOff, JR_RSP);
+        ppc_srdi(c, 11, 10, 16);
+        ppc_sth(c, 11, mOff, JR_RSP);
+        ppc_srdi(c, 12, 10, 32);
+        ppc_sth(c, 12, hOff, JR_RSP);
+        if (!mad && !frac)
+        {
+            ppc_sth(c, kind == 1 ? 11 : 10, o2, 5);   // VMUDL, VMUDN: accl; VMUDM: accm
+            continue;
+        }
+        ppc_extsw(c, 11, 11);   // acch:accm as s32
+        if (frac || kind == 1) emit_sat_lane(c, 11, 11, -32768, 0x7FFF, o2);   // accm, 0x8000 / 0x7FFF
+        else emit_sat_lane(c, 10, 11, 0, -1, o2);                               // VMADL, VMADN: accl, 0x0000 / 0xFFFF
+    }
+    ppc_blr(c);
+}
+
+static void call_to(H64PpcCode *c, const u32 *target)
+{
+    s32 off = (s32)((const u8 *)target - (const u8 *)(c->buf + c->pos));
+    ppc_put(c, 0x48000001u | ((u32)off & 0x03FFFFFCu));   // bl
+}
+
+static void emit_mad_scalar(Gen *g, u32 op)
+{
+    H64PpcCode *c = &g->c;
+    u32 e = (op >> 21) & 15, vt = (op >> 16) & 31, vs = (op >> 11) & 31, vd = (op >> 6) & 31, f = op & 0x3F;
+    if (vd == vt && e >= 2)
+    {
+        // vd written lane by lane while lanes read other elements of vt:
+        // vt to the frame's parameter area first (48..63, no call runs meanwhile)
+        ppc_ld(c, 3, OFF_V(vt), JR_RSP);
+        ppc_ld(c, 4, OFF_V(vt) + 8, JR_RSP);
+        ppc_std(c, 3, 48, 1);
+        ppc_std(c, 4, 56, 1);
+        ppc_addi(c, 4, 1, 48);
+    }
+    else ppc_addi(c, 4, JR_RSP, OFF_V(vt));
+    ppc_addi(c, 3, JR_RSP, OFF_V(vs));
+    ppc_addi(c, 5, JR_RSP, OFF_V(vd));
+    ppc_addi(c, 6, JR_RSP, OFF(jitSel) + 8 * (s32)e);
+    call_to(c, g->sys->rspJit->mulFn[f & 15]);
+}
+
+// LSV/LLV/LDV, SLV/SDV (and SSV of an odd element), LPV at an 8-byte aligned
+// address with element 0: no DMEM wrap, the bytes of the register in range,
+// else the interpreter. vr is in N64 byte order on these big-endian hosts.
+// The copies are shared routines (emit_copy_routine): r3 = from, r4 = to.
+static int lsd_op(const H64RspJit *j, u32 op)
+{
+    u32 o = op >> 26, t = (op >> 11) & 31, e = (op >> 7) & 15;
+    if (!j->vnative || (o != 0x32 && o != 0x3A)) return 0;
+    if (t >= 1 && t <= 3) return e + (1u << t) <= 16;
+    return o == 0x32 && t == 0x06 && e == 0;   // LPV
+}
+
+// size 2, 4, 8: bytes r3 -> r4 (words when both are 4-byte aligned); size 0: LPV (8 bytes << 8 into halfwords)
+static void emit_copy_routine(H64PpcCode *c, u32 size)
+{
+    u32 k, bytes;
+    if (!size)
+    {
+        for (k = 0; k < 8; k++)
+        {
+            ppc_lbz(c, 0, (s32)k, 3);
+            ppc_rlwinm(c, 0, 0, 8, 16, 23);
+            ppc_sth(c, 0, 2 * (s32)k, 4);
+        }
+        ppc_blr(c);
+        return;
+    }
+    if (size >= 4)
+    {
+        ppc_or(c, 0, 3, 4);
+        ppc_andi_(c, 0, 0, 3);
+        bytes = ppc_bc_fwd(c, 4, 0, PPC_EQ);   // bne: bytes
+        for (k = 0; k < size; k += 4)
+        {
+            ppc_lwz(c, 0, (s32)k, 3);
+            ppc_stw(c, 0, (s32)k, 4);
+        }
+        ppc_blr(c);
+        ppc_patch_here(c, bytes);
+    }
+    for (k = 0; k < size; k++)
+    {
+        ppc_lbz(c, 0, (s32)k, 3);
+        ppc_stb(c, 0, (s32)k, 4);
+    }
+    ppc_blr(c);
+}
+
+static void emit_lsd(Gen *g, u32 op, u32 pc)
+{
+    H64PpcCode *c = &g->c;
+    H64RspJit *j = g->sys->rspJit;
+    u32 o = op >> 26, t = (op >> 11) & 31, vt = RT(op), e = (op >> 7) & 15, base = rget(g, RS(op)), slow, done;
+    u32 size = t == 0x06 ? 8 : 1u << t, dm = o == 0x32 ? 3 : 4;
+    s32 imm = (s32)((op & 0x7F) ^ 0x40) - 0x40;
+    ppc_addi(c, dm, base, imm * (s32)size);
+    ppc_rlwinm(c, dm, dm, 0, 20, 31);
+    if (t == 0x06)
+    {
+        ppc_andi_(c, 0, dm, 7);
+        slow = ppc_bc_fwd(c, 4, 0, PPC_EQ);   // bne: not 8-byte aligned
+    }
+    else
+    {
+        ppc_cmplwi(c, 0, dm, 0x1000 - size);
+        slow = ppc_bc_fwd(c, 12, 0, PPC_GT);
+    }
+    ppc_add(c, dm, dm, JR_DMEM);
+    ppc_addi(c, dm == 3 ? 4 : 3, JR_RSP, OFF_V(vt) + (s32)e);
+    call_to(c, j->copyFn[t == 0x06 ? 0 : t]);
+    done = ppc_b_fwd(c);
+    ppc_patch_here(c, slow);
+    call_exec(g, op, pc, 0, 1);
+    ppc_patch_here(c, done);
+}
+
+// MFC2/MTC2 of an even element (one aligned halfword).
+static int mxc2_op(const H64RspJit *j, u32 op)
+{
+    u32 rs = (op >> 21) & 31;
+    if (!j->vnative || (op >> 26) != 0x12 || (op & 0x02000000u)) return 0;
+    return (rs == 0x00 || rs == 0x04) && !((op >> 7) & 1);
+}
+
+static void emit_mxc2(Gen *g, u32 op)
+{
+    H64PpcCode *c = &g->c;
+    u32 rt = RT(op), rd = RD(op), e = (op >> 7) & 15;
+    s32 off = OFF_V(rd) + (s32)e;
+    if (RS(op) == 0x00)
+    {
+        if (rt) ppc_lha(c, rdst(g, rt), off, JR_RSP);
+    }
+    else ppc_sth(c, rget(g, rt), off, JR_RSP);
+}
+
+// VSAR, VMOV, VMRG, VADD, VSUB, VSUBC, VRCPH/VRSQH in VMX and a few scalar words.
+static int vmx2_op(const H64RspJit *j, u32 op)
+{
+    u32 f = op & 0x3F;
+    if (!j->vnative || !j->vmx || (op >> 26) != 0x12 || !(op & 0x02000000u)) return 0;
+    return f == 0x1D || f == 0x33 || f == 0x27 || f == 0x10 || f == 0x11 || f == 0x15 || f == 0x32 || f == 0x36;
+}
+
+static void emit_vmx2(Gen *g, u32 op)
+{
+    H64PpcCode *c = &g->c;
+    u32 e = (op >> 21) & 15, vt = (op >> 16) & 31, vs = (op >> 11) & 31, vd = (op >> 6) & 31, f = op & 0x3F, de = vs & 7;
+    switch (f)
+    {
+    case 0x1D:   // VSAR: vd = acch / accm / accl (e 8, 9, 10), else 0
+        if (e >= 8 && e <= 10) vld(g, 0, e == 8 ? OFF(acch) : e == 9 ? OFF(accm) : OFF(accl));
+        else vx(c, VXOR, 0, 0, 0);
+        vst(g, 0, OFF_V(vd));
+        return;
+    case 0x33:   // VMOV: vd[de] = vte[de], accl = vte
+        ppc_lhz(c, 4, OFF_V(vt) + 2 * (s32)s_jsel[e][de], JR_RSP);
+        v_sel(g, 0, vt, e);
+        vst(g, 0, OFF(accl));
+        ppc_sth(c, 4, OFF_V(vd) + 2 * (s32)de, JR_RSP);
+        return;
+    case 0x32: case 0x36:   // VRCPH, VRSQH: accl = vte, divin = vt[e & 7], divdp = 1, vd[de] = divout
+        ppc_lha(c, 4, OFF_V(vt) + 2 * (s32)(e & 7), JR_RSP);
+        ppc_lhz(c, 5, OFF(divout), JR_RSP);
+        v_sel(g, 0, vt, e);
+        vst(g, 0, OFF(accl));
+        ppc_sth(c, 4, OFF(divin), JR_RSP);
+        ppc_li(c, 6, 1);
+        ppc_stw(c, 6, OFF(divdp), JR_RSP);
+        ppc_sth(c, 5, OFF_V(vd) + 2 * (s32)de, JR_RSP);
+        return;
+    case 0x15:   // VSUBC: accl = vd = vs - vte; VCO low = borrow (vte > vs), VCO high = vs != vte
+        vld(g, 1, OFF_V(vs));
+        v_sel(g, 2, vt, e);
+        vx(c, VSUBUHM, 3, 1, 2);
+        vx(c, VCMPGTUH, 4, 2, 1);
+        vx(c, VCMPEQUH, 5, 1, 2);
+        vx(c, VNOR, 5, 5, 5);
+        vst(g, 3, OFF(accl));
+        vst(g, 3, OFF_V(vd));
+        vst(g, 4, OFF(vcol));
+        vst(g, 5, OFF(vcoh));
+        return;
+    case 0x27:   // VMRG: accl = vd = vccl ? vs : vte; VCO cleared
+        vld(g, 1, OFF_V(vs));
+        v_sel(g, 2, vt, e);
+        vld(g, 3, OFF(vccl));
+        va(c, VSEL, 4, 2, 1, 3);
+        vx(c, VXOR, 5, 5, 5);
+        vst(g, 4, OFF(accl));
+        vst(g, 4, OFF_V(vd));
+        vst(g, 5, OFF(vcoh));
+        vst(g, 5, OFF(vcol));
+        return;
+    default:     // VADD / VSUB: vs +- vte +- carry (VCO low), accl wrapped, vd clamped; VCO cleared
+    {
+        u32 add = f == 0x10;
+        vld(g, 1, OFF_V(vs));
+        v_sel(g, 2, vt, e);
+        vld(g, 3, OFF(vcol));               // 0 / 0xFFFF
+        vx(c, add ? VADDUHM : VSUBUHM, 4, 1, 2);   // w: wrapped
+        vx(c, add ? VADDSHS : VSUBSHS, 5, 1, 2);   // s: saturated
+        vx(c, add ? VSUBUHM : VADDUHM, 6, 4, 3);   // accl = w +- carry
+        splt_h(c, 7, 15);
+        vx(c, VSRH, 7, 3, 7);               // carry 0 / 1
+        vx(c, add ? VADDSHS : VSUBSHS, 8, 4, 7);   // w +- carry, clamped (right when w did not saturate)
+        vx(c, VCMPEQUH, 9, 4, 5);           // no saturation in vs +- vte
+        va(c, VSEL, 10, 5, 8, 9);           // saturated: s (the carry cannot bring it back in range)
+        vx(c, VXOR, 11, 11, 11);
+        vst(g, 6, OFF(accl));
+        vst(g, 10, OFF_V(vd));
+        vst(g, 11, OFF(vcoh));
+        vst(g, 11, OFF(vcol));
+        return;
+    }
+    }
+}
+
 // One non-branch instruction.
 static void emit_op(Gen *g, u32 op, u32 pc)
 {
@@ -777,14 +1123,34 @@ static void emit_op(Gen *g, u32 op, u32 pc)
             emit_vmx(g, op, pc);
             return;
         }
+        if (mad_scalar_op(g->sys->rspJit, op))
+        {
+            emit_mad_scalar(g, op);
+            return;
+        }
         if (mul_scalar_op(g->sys->rspJit, op))
         {
             emit_mul_scalar(g, op);
             return;
         }
+        if (vmx2_op(g->sys->rspJit, op))
+        {
+            emit_vmx2(g, op);
+            return;
+        }
+        if (mxc2_op(g->sys->rspJit, op))
+        {
+            emit_mxc2(g, op);
+            return;
+        }
         if ((op >> 26) == 0x3A && ((op >> 11) & 31) == 0x01 && !((op >> 7) & 1))
         {
             emit_ssv(g, op, pc);
+            return;
+        }
+        if (lsd_op(g->sys->rspJit, op))
+        {
+            emit_lsd(g, op, pc);
             return;
         }
     }
@@ -1177,7 +1543,7 @@ static void emit_runtime(H64RspJit *j)
 #endif
     memset(&c, 0, sizeof(c));
     c.buf = (u32 *)start;
-    c.cap = 1024;
+    c.cap = 32768;
 #if defined(H64_JIT_ABI_XBOX)
     ppc_stwu(&c, 1, -FRAME, 1);
 #else
@@ -1234,6 +1600,20 @@ static void emit_runtime(H64RspJit *j)
 #else
     j->enterFn = (void *)start;
 #endif
+    {
+        static const u32 fns[10] = { 0x00, 0x04, 0x05, 0x06, 0x07, 0x08, 0x0C, 0x0D, 0x0E, 0x0F };
+        u32 k;
+        for (k = 0; k < 10; k++)
+        {
+            j->mulFn[fns[k]] = c.buf + c.pos;
+            emit_mul_routine(&c, fns[k]);
+        }
+        for (k = 0; k < 4; k++)
+        {
+            j->copyFn[k] = c.buf + c.pos;
+            emit_copy_routine(&c, k ? 1u << k : 0);
+        }
+    }
     j->runtimeEnd = ((u32)(start - j->mem) + c.pos * 4 + 63) & ~63u;
     j->memUsed = j->runtimeEnd;
     if (j->flushIcache) j->flushIcache(j->mem, j->runtimeEnd);
@@ -1478,6 +1858,7 @@ int h64_rsp_jit_init(H64System *sys, void *execMem, u32 size, void (*flushIcache
     j->mem = (u8 *)execMem;
     j->memSize = size;
     j->flushIcache = flushIcache;
+    j->vnative = 1;
     // VMX code for the vector unit needs 16-byte aligned registers (lvx/stvx).
     j->vmx = !((uintptr_t)sys->rsp.vr & 15) && !((uintptr_t)sys->rsp.acch & 15) && !((uintptr_t)sys->rsp.vcol & 15) &&
              !((uintptr_t)sys->spMem & 15);
@@ -1525,4 +1906,9 @@ const H64RspJitStats *h64_rsp_jit_stats(const H64System *sys) { return sys->rspJ
 void h64_rsp_jit_set_check(H64System *sys, int on)
 {
     if (sys->rspJit) sys->rspJit->check = on;
+}
+
+void h64_rsp_jit_set_vnative(H64System *sys, int on)
+{
+    if (sys->rspJit) sys->rspJit->vnative = on;
 }
