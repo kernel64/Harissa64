@@ -75,7 +75,13 @@ static const GameProfile s_profiles[] = {
     // (0x257F80, 0x258800) and shows it for the whole battle: when the GPU
     // slot holding the player's one was reused, its box went black. The
     // small images go back to memory as soon as they are drawn.
-    { "NP3", "Pokemon Stadium 2", H64_GP_SMALL_TO_RDRAM },
+    // The player's picture is drawn in several passes with a copy back in
+    // between; selecting it again took a fresh, black slot (extra flag
+    // H64_GX_KEEP_EDRAM_SLOT). Keeping it, the menus' old 640-wide frames are
+    // no longer pushed out of the slots, and the Pokemon's textures, loaded
+    // from that memory, were copied back from them: black silhouettes. Only
+    // loads as wide as the image read it (the pictures reach memory anyway).
+    { "NP3", "Pokemon Stadium 2", H64_GP_SMALL_TO_RDRAM | H64_GP_COPY_BACK_SAME_WIDTH },
     // As Rogue Squadron: the intro draws 640x480 frames at 0x2D4000 and
     // 0x36A000, the fights load their text box and fighters' textures there
     // later. The old frames copied back over them drew both black (and cost
@@ -333,7 +339,8 @@ enum { H64_GX_SOFT_TINY = 1,    // options.gfxSoftTiny
        H64_GX_BG_WHOLE = 16384,              // options.gfxBgWhole
        H64_GX_FRAME_REUSE = 32768,           // options.gfxFrameReuse
        H64_GX_WS_HUD_CENTRE = 65536,         // options.gfxWsHudCentre
-       H64_GX_WS_AUTO = 131072 };            // options.gfxWsAuto
+       H64_GX_WS_AUTO = 131072,              // options.gfxWsAuto
+       H64_GX_KEEP_EDRAM_SLOT = 262144 };    // options.gfxKeepEdramSlot
 struct GameExtra { const char *code; u32 extra; };
 static const GameExtra s_extras[] = {
     // Each character's shaded palette is drawn into a 16x1 image, then loaded
@@ -453,6 +460,8 @@ static const GameExtra s_extras[] = {
     // black frames (1.2 MB) into its RDRAM, over the mission's data: loading
     // it crashed the game at once (black screen).
     { "NSQ", H64_GX_COPY_BACK_SAME_SIZE | H64_GX_BG_WHOLE | H64_GX_FRAME_REUSE },
+    // Pokemon Stadium 2: the player's battle picture (see its profile).
+    { "NP3", H64_GX_KEEP_EDRAM_SLOT },
 };
 
 static void apply_idle_yield(H64System *sys);
@@ -495,6 +504,7 @@ void h64_apply_game_profile(H64System *sys)
     sys->options.gfxCopyBackSameSize = (extra & H64_GX_COPY_BACK_SAME_SIZE) != 0;
     sys->options.gfxBgWhole = (extra & H64_GX_BG_WHOLE) != 0;
     sys->options.gfxFrameReuse = (extra & H64_GX_FRAME_REUSE) != 0;
+    sys->options.gfxKeepEdramSlot = (extra & H64_GX_KEEP_EDRAM_SLOT) != 0;
     sys->options.gfxWsHudCentre = (extra & H64_GX_WS_HUD_CENTRE) != 0;
     sys->options.gfxWsAuto = (extra & H64_GX_WS_AUTO) != 0;
     // Star Revenge 4.9 (an SM64 hack, game code NSM like SM64 itself): ~40000

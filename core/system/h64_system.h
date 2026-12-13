@@ -156,6 +156,7 @@ struct H64Options
     int gfxBgWhole;         // graphics HLE + a GPU renderer that takes it (game profile): each S2DEX background
                             // (G_BG_1CYC, G_BG_COPY) is also described whole to the renderer, which may draw it as one
                             // picture instead of its strips (StarCraft 64's menus: ~600 strips a frame, 30 VI/s)
+    int gfxKeepEdramSlot;   // GPU renderer (game profile): an image the EDRAM target holds is selected again even if never resolved
     int gfxFrameReuse;      // GPU renderer (game profile): the game's frames of one size lie in the memory of its frames
                             // of another size and it keeps data there meanwhile (StarCraft 64: 640x480 menus, 320x240
                             // missions): a colour image being drawn drops the frame slots it overlaps, and a save state

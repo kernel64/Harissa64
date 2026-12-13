@@ -44,3 +44,5 @@ sr49_run|SM64 Hack - Star Revenge 4.9.z64|sr49_user1.h64s|0|Y=80@60-500,X=40@200
 # StarCraft 64: the user's state 1, the Advisor screen (backgrounds drawn whole) then the mission map after START (8-bit map in the 16-bit frames: no copy back)
 sc_advisor|StarCraft 64 (U).zip|sc_user_s1.h64s|0||300|
 sc_map|StarCraft 64 (U).zip|sc_user_s1.h64s|0|START@30-35|600|
+# Pokemon Stadium 2: the player's 32x32 battle picture (black before the gfxKeepEdramSlot profile)
+ps2_portrait|Pokemon Stadium 2 (U).zip|ps2_user2.h64s|6221|A@10-13|1150|resolution=3

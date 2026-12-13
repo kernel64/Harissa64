@@ -2752,8 +2752,14 @@ static void select_framebuffer(Xenos *x)
     // their own slots (Ocarina of Time draws Link into a 64-pixel image at the
     // start of its 320-pixel frame: one slot took the last width, and the VI
     // showed the frame as 64 pixels wide, small in a corner).
+    // Profile gfxKeepEdramSlot: the image the EDRAM target holds counts even
+    // if it was never resolved (valid 0): its drawing is there. Pokemon
+    // Stadium 2 draws the battling Pokemon's 32x32 picture in several passes;
+    // a copy back in between unbinds the target (EDRAM kept), and selecting
+    // the picture again took a fresh, black slot each time: the player's
+    // picture stayed black.
     for (i = 0; i < FB_SLOTS; i++)
-        if (x->fb[i].tex && x->fb[i].addr == addr && x->fb[i].valid &&
+        if (x->fb[i].tex && x->fb[i].addr == addr && (x->fb[i].valid || (x->sys->options.gfxKeepEdramSlot && (int)i == x->edramOwner)) &&
             (!x->sys->options.gfxSlotByWidth || x->fb[i].width == x->st->colorWidth)) { best = (int)i; break; }
     if (best < 0)
     {
