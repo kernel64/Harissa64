@@ -500,6 +500,12 @@ void h64_jit_run_one(H64System *sys)
         j->enter(sys, b->body);
         sys->prof[H64_PROF_BLOCKS] += h64_prof_now(sys) - t0;
     }
+    // Idle loops are never linked, from either side: an exit out of one,
+    // once linked, ran the code after the loop and came back to its head
+    // without the dispatcher, which then took "pc == the loop's head" for a
+    // turn of the loop and skipped time (Spider-Man's boot copies the ROM
+    // with a PI_STATUS wait between words: it never started, since be6c05e).
+    if (b->idle) j->lastExit = 0;
 
     // Idle loop: skip whole iterations up to the next event. Nothing can
     // change the loop's outcome before an event (interrupts, DMA, the RSP
