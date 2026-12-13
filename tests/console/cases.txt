@@ -48,3 +48,7 @@ sc_map|StarCraft 64 (U).zip|sc_user_s1.h64s|0|START@30-35|600|
 ps2_portrait|Pokemon Stadium 2 (U).zip|ps2_user2.h64s|6221|A@10-13|1150|resolution=3
 # Resident Evil 64 (libdragon): depth cleared as a colour fill (gfxDepthClearAsColor): characters whole
 re64_depth|ResidentEvil64 10-31-26 smooth.z64|re64_user1.h64s|2223||120|resolution=3
+# Lylat Wars (E) (CIC 7102): the HLE boot loads it to 0x80000480 (black screen before 126f5cf); from its boot
+lylat_boot|Lylat Wars (E).zip|-|0||900|resolution=3
+# Spider-Man (U): boot code copied from the ROM with a PI_STATUS wait per word (stuck before b10ae7e: links out of wait loops)
+spiderman_boot|Spider-Man (U).zip|-|0||1100|resolution=3
