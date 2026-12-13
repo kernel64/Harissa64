@@ -274,6 +274,13 @@ void h64_hle_boot(H64System *sys)
     // 0x80000400, 0x80125C00 -> 0x80025C00).
     u32 entry = sys->rom.entryPoint - (sys->rom.cic == H64_CIC_6103 ? 0x100000u :
                                        sys->rom.cic == H64_CIC_6106 ? 0x200000u : 0u);
+    // The 7102 IPL3 (Lylat Wars only) ignores the header's entry point: it
+    // loads the game to 0x80000480 and jumps there (checked with the real
+    // IPL3 boot: RDRAM 0x5000 holds ROM 0x5B80). With the header's 0x80000400
+    // the game's first jump landed 0x80 bytes off and it never drew.
+    // (Found and fixed first in Harissa64-PS4, 0e94c03.)
+    if (sys->rom.cic == H64_CIC_7102)
+        entry = 0x80000480u;
     u32 phys = entry & 0x1FFFFFFFu;
     u32 i, len = 0x100000;
     u32 hdr = h64_load_be32(sys->rom.data);
