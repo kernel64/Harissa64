@@ -815,6 +815,10 @@ static void ApplyGraphics(H64System *sys, H64Renderer *renderer, const Config *c
 // ---- mode=play ----
 static XINPUT_STATE s_pad;                  // controller 1 (also the front end's shortcuts)
 static int s_padValid;
+// Controller 1 buttons the game must not see until they are released: the A
+// (or B/START) that closed the in-game menu, a shoulder button still held when
+// a BACK shortcut ends. Without it the game got the menu's A press.
+static WORD s_padHidden;
 static XINPUT_STATE s_padsMore[3];          // controllers 2-4: N64 ports 2-4
 static int s_padsMoreValid[3];
 static const H64InputScript *s_script;   // scripted input (input=), NULL: the controller
@@ -885,7 +889,13 @@ static void PadHook(H64System *sys)
     sys->cheatButton = s_padValid && (s_pad.Gamepad.wButtons & XINPUT_GAMEPAD_RIGHT_THUMB) != 0;
     // BACK held: the buttons are front-end shortcuts, not the game's.
     if (!s_padValid || (s_pad.Gamepad.wButtons & XINPUT_GAMEPAD_BACK)) { sys->pad[0].buttons = 0; sys->pad[0].x = sys->pad[0].y = 0; }
-    else PadFromXInput(&s_pad.Gamepad, 0, &sys->pad[0]);
+    else
+    {
+        XINPUT_GAMEPAD g = s_pad.Gamepad;
+        s_padHidden &= g.wButtons;   // released buttons count again
+        g.wButtons &= (WORD)~s_padHidden;
+        PadFromXInput(&g, 0, &sys->pad[0]);
+    }
     for (i = 0; i < 3; i++)
     {
         if (s_padsMoreValid[i])
@@ -1028,10 +1038,23 @@ static void OverlayHook(void *, IDirect3DDevice9 *dev)
     UiEnd();
 }
 
+static void StatePathOf(int slot, char *out, size_t size)
+{
+    _snprintf(out, size, "%sstate%d.h64s", s_saveDir, slot);
+    out[size - 1] = 0;
+}
+
 static void StatePath(char *out, size_t size)
 {
-    _snprintf(out, size, "%sstate%d.h64s", s_saveDir, s_stateSlot);
-    out[size - 1] = 0;
+    StatePathOf(s_stateSlot, out, size);
+}
+
+// The slot holds a state of this game (the menu shows "Empty" otherwise, as HarissaCube).
+static int StateExists(int slot)
+{
+    char path[160];
+    StatePathOf(slot, path, sizeof(path));
+    return GetFileAttributesA(path) != (DWORD)-1;
 }
 
 // Returns 1 when done (saved or failed), 0 when the machine is not quiet yet.
@@ -1091,21 +1114,30 @@ enum { M_RESUME = 0, M_SAVE, M_LOAD, M_SLOT, M_CHEATS, M_ACH, M_SETTINGS, M_RESE
 static char s_settingsPath[160];    // <drive>:\config\settings.ini ("" when the menu files are not used)
 static char s_profilePath[160];     // <drive>:\config\<game>.ini
 
+// The Load row says "Empty" and the slot row "< 3 - Saved >" / "< 3 - Empty >" (a middle dot) for the selected slot.
+static void GameMenuSlotValues(void)
+{
+    int saved = StateExists(s_stateSlot);
+    _snprintf(s_menu.value[M_LOAD], sizeof(s_menu.value[M_LOAD]), "%s", saved ? "" : Tr(T_EMPTY));
+    s_menu.value[M_LOAD][sizeof(s_menu.value[M_LOAD]) - 1] = 0;
+    _snprintf(s_menu.value[M_SLOT], sizeof(s_menu.value[M_SLOT]), "< %d \xC2\xB7 %s >", s_stateSlot, Tr(saved ? T_SAVED : T_EMPTY));
+    s_menu.value[M_SLOT][sizeof(s_menu.value[M_SLOT]) - 1] = 0;
+}
+
 static void BuildGameMenu(void)
 {
-    char slot[16];
     UiMenuClear(&s_menu, Tr(T_PAUSED), Tr(T_FOOT_PAUSED));
     UiMenuAdd(&s_menu, Tr(T_RESUME), "");
     UiMenuAdd(&s_menu, Tr(T_SAVE_STATE), "");
     UiMenuAdd(&s_menu, Tr(T_LOAD_STATE), "");
-    sprintf(slot, "< %d >", s_stateSlot);
-    UiMenuAdd(&s_menu, Tr(T_STATE_SLOT), slot);
+    UiMenuAdd(&s_menu, Tr(T_STATE_SLOT), "");
     UiMenuAdd(&s_menu, Tr(T_CHEATS), "");
     UiMenuAdd(&s_menu, Tr(T_ACHIEVEMENTS), "");
     UiMenuAdd(&s_menu, Tr(T_SETTINGS), "");
     UiMenuAdd(&s_menu, Tr(T_RESET_GAME), "");
     UiMenuAdd(&s_menu, Tr(T_BACK_TO_LIST), "");
     UiMenuAdd(&s_menu, Tr(T_QUIT_DASHBOARD), "");
+    GameMenuSlotValues();
 }
 
 // ---- Cheats ----
@@ -1368,7 +1400,7 @@ static int GameMenu(H64System *sys, H64Renderer *renderer, Config *c)
                 s_stateSlot += (down & XINPUT_GAMEPAD_DPAD_LEFT) ? -1 : 1;
                 if (s_stateSlot < 1) s_stateSlot = 9;
                 if (s_stateSlot > 9) s_stateSlot = 1;
-                sprintf(s_menu.value[M_SLOT], "< %d >", s_stateSlot);
+                GameMenuSlotValues();
             }
             else if (down & XINPUT_GAMEPAD_A)
             {
@@ -1376,7 +1408,10 @@ static int GameMenu(H64System *sys, H64Renderer *renderer, Config *c)
                 {
                 case M_RESUME: result = RG_CONTINUE; break;
                 case M_SAVE: s_statePending = 1; result = RG_CONTINUE; break;   // at the next quiet point
-                case M_LOAD: LoadStateNow(sys); result = RG_CONTINUE; break;
+                case M_LOAD:
+                    // an empty slot: nothing to load, the menu stays (its row says Empty)
+                    if (StateExists(s_stateSlot)) { LoadStateNow(sys); result = RG_CONTINUE; }
+                    break;
                 case M_CHEATS:
                     if (h64_cheat_count(sys->cheats)) { cheats = 1; BuildCheats(sys); }
                     else OsdT(T_NO_CHEATS, 0);
@@ -1662,7 +1697,7 @@ static int RunGame(IDirect3DDevice9 *dev, Config *c, const char *romPath)
                 s_stateSlot += (down & XINPUT_GAMEPAD_DPAD_RIGHT) ? 1 : -1;
                 if (s_stateSlot < 1) s_stateSlot = 9;
                 if (s_stateSlot > 9) s_stateSlot = 1;
-                OsdT(T_SLOT, s_stateSlot);
+                OsdT(StateExists(s_stateSlot) ? T_SLOT_SAVED : T_SLOT_EMPTY, s_stateSlot);
                 backUsed = 1;
             }
             if (!backUsed && backHeldMs >= 1000.0 && !backHinted)
@@ -1685,6 +1720,7 @@ static int RunGame(IDirect3DDevice9 *dev, Config *c, const char *romPath)
                 LogFlush();
             }
             if (backSince && !backUsed && backHeldMs < 600.0) menuRequest = 1;   // a short press
+            if (backSince) s_padHidden = (WORD)(s_pad.Gamepad.wButtons & ~XINPUT_GAMEPAD_BACK);   // shortcut buttons still held
             backSince = 0;
         }
         prevButtons = s_padValid ? s_pad.Gamepad.wButtons : 0;
@@ -1707,6 +1743,11 @@ static int RunGame(IDirect3DDevice9 *dev, Config *c, const char *romPath)
             result = GameMenuSafe(sys, renderer, c);
             if (result != RG_CONTINUE) break;
             result = RG_DASHBOARD;
+            {
+                // the button that closed the menu is still held: not the game's
+                XINPUT_STATE st;
+                s_padHidden = XInputGetState(0, &st) == ERROR_SUCCESS ? st.Gamepad.wButtons : 0;
+            }
             QueryPerformanceCounter(&frameStart);   // no catching up for the paused time
             prevButtons = 0;
             continue;

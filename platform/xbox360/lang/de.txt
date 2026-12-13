@@ -37,6 +37,7 @@ FPS_ALL = FPS, CPU, RAM, Auflösung
 
 # ---- Einstellungen, Seite Grafik ----
 PRESET = Voreinstellung
+ASPECT = Seitenverhältnis
 RESOLUTION = Auflösung
 STRETCH = Auf 16:9 strecken
 HUD_POS = HUD in 16:9
@@ -283,6 +284,10 @@ NO_STATE = Kein Spielstand auf Platz %d
 STATE_LOAD_FAILED = Spielstand %d: Laden nicht möglich
 STATE_LOADED = Spielstand %d geladen
 SLOT = Platz %d
+SLOT_SAVED = Platz %d (belegt)
+SLOT_EMPTY = Platz %d (leer)
+SAVED = Belegt
+EMPTY = Leer
 KEEP_HOLDING = BACK halten: Spieleliste
 NOT_SAVED_SCRIPT = Nicht gespeichert: Start über rom= oder ein Skript
 SAVED_ALL = Für alle Spiele gespeichert

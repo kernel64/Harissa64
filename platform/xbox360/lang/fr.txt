@@ -37,6 +37,7 @@ FPS_ALL = FPS, CPU, RAM, résolution
 
 # ---- Réglages, page Graphismes ----
 PRESET = Préréglage
+ASPECT = Format d'image
 RESOLUTION = Résolution
 STRETCH = Étirer en 16:9
 HUD_POS = HUD en 16:9
@@ -283,6 +284,10 @@ NO_STATE = Aucun état dans l'emplacement %d
 STATE_LOAD_FAILED = État %d : impossible de le charger
 STATE_LOADED = État %d chargé
 SLOT = Emplacement %d
+SLOT_SAVED = Emplacement %d (occupé)
+SLOT_EMPTY = Emplacement %d (vide)
+SAVED = Occupé
+EMPTY = Vide
 KEEP_HOLDING = Maintenez BACK : liste des jeux
 NOT_SAVED_SCRIPT = Non enregistré : lancé par rom= ou un script
 SAVED_ALL = Enregistré pour tous les jeux
