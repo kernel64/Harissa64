@@ -4046,6 +4046,19 @@ static void fill_rect(Xenos *x, const u32 *w)
             if (r.y1 >= r.y2) return;
         }
     }
+    // Profile gfxDepthClearAsColor (Resident Evil 64, libdragon's depth
+    // clear): the farthest depth filled into the depth image the EDRAM holds,
+    // selected as the colour image while the depth image points elsewhere.
+    if (x->sys->options.gfxDepthClearAsColor && x->edramDepthAddr != 0xFFFFFFFFu &&
+        (st->colorAddr & 0xFFFFFF) == x->edramDepthAddr && (st->fillColor & 0xFFFCFFFCu) == 0xFFFCFFFCu)
+    {
+        flush_batch(x);
+        bind_n64_target(x);
+        x->dev->SetRenderState(D3DRS_SCISSORTESTENABLE, FALSE);
+        x->stateDirty = 1;
+        x->dev->Clear(1, &r, D3DCLEAR_ZBUFFER, 0, 1.0f, 0);
+        return;
+    }
     if ((st->colorAddr & 0xFFFFFF) == (st->depthAddr & 0xFFFFFF) || zRow)
     {
         // Filling the depth image: a depth clear of the frame being drawn.

@@ -594,6 +594,13 @@ static void apply_idle_yield(H64System *sys)
     // behind on those reads (not exact: its interrupts can arrive up to a
     // slice later); the user's choice for this game only (2026-11-27).
     sys->options.rspLazyPiRead = sys->options.dpcMerge && !strcmp(sys->rom.name, "SSF2T64");
+    // Resident Evil 64 (libdragon) clears its depth buffer as libdragon does:
+    // depth image set to a dummy address, the depth buffer selected as the
+    // colour image, filled with 0xFFFC. The GPU took it for a colour fill and
+    // never cleared its depth: the characters were tested against their own
+    // earlier frames (missing limbs, holes, a character gone). Only this ROM
+    // (2026-12-13, the user's state re64_user1).
+    sys->options.gfxDepthClearAsColor = sys->options.dpcMerge && !strncmp(sys->rom.name, "RE64 MANSION", 12);
     for (i = 0; i < sizeof(s_countWait) / sizeof(s_countWait[0]); i++)
         if (!memcmp(sys->rom.gameCode, s_countWait[i].code, 3))
         {

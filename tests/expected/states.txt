@@ -55,9 +55,12 @@ mp3_frigid|render=3E77B380 cpu=8EFF9858 ram=6766C739
 mp3_stacked|render=5BD2F27D cpu=D26DB2EA ram=0CBDBD01
 oot_kokiri|render=D43809B3 cpu=580A776E ram=3E046E59
 pm_house|render=81E4E5DE cpu=D845A5D0 ram=992074EA
+ps2_user1|render=A7B9530F cpu=C4EB8A5D ram=797D4231
+ps2_user2|render=CBA1B515 cpu=4576E1EF ram=53E5241E
 re2_intro_user|render=BE6F57D1 cpu=D17E60A0 ram=B2755734
 re2_street|render=174509B2 cpu=A8019CCE ram=AE02289F
 re2_user1|render=B0DE2BBC cpu=CBFED216 ram=2A62075B
+re64_user1|render=D03FA5DC cpu=70833CC6 ram=32837E86
 rs_issue31|render=8D578725 cpu=9AA5EEC6 ram=FE1FCBD4
 rs_user|render=436F67A1 cpu=28018D86 ram=B12680D6
 sc_advisor|render=B0AEA593 cpu=6F70E2BC ram=E4EAC287
