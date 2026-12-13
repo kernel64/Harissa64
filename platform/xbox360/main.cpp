@@ -573,6 +573,7 @@ static int s_fullExits;  // fullexits=1
 static int s_statusFast = 1;  // statusfast=0
 static int s_noSuper;    // superblocks=0
 static int s_rspJit = 1; // rspjit=0: the LLE RSP is interpreted
+static int s_rspVec = 1; // rspvec=0: the RSP recompiler leaves the vector multiplies, element loads/stores and moves to the interpreter
 
 static u32 s_cpi = 2;    // cpi=N
 
@@ -650,6 +651,7 @@ static H64System *MakeSystem(const u8 *rom, u32 size, int jit)
     }
     if (jit && s_rspJit && h64_rsp_jit_init(sys, (u8 *)s_jitMem + JIT_BYTES - RSP_JIT_BYTES, RSP_JIT_BYTES, FlushIcache))
         H64_WARN("[rspjit] h64_rsp_jit_init failed: the RSP is interpreted");
+    if (!s_rspVec) h64_rsp_jit_set_vnative(sys, 0);
     if (sys->jit) sys->jit->noFpu = s_jitNoFpu;
     if (sys->jit) sys->jit->noRegCache = s_noRegCache;
     if (sys->jit) sys->jit->noFpCache = s_noFpCache;
@@ -2070,6 +2072,7 @@ int __cdecl main()
     s_statusFast = cfg.statusFast;
     s_noSuper = !cfg.superblocks;
     s_rspJit = cfg.rspJit;
+    s_rspVec = cfg.rspVec;
     s_cpi = cfg.cpi >= 1 && cfg.cpi <= 8 ? (u32)cfg.cpi : 2;
     H64_INFO("[main] settings: mode=%s cpu=%s hle=%d rom=%s jitfpu=%d cpi=%d regcache=%d", cfg.mode, cfg.cpu, cfg.hle, cfg.rom[0] ? cfg.rom : "(auto)",
              cfg.jitFpu, cfg.cpi, cfg.regCache);

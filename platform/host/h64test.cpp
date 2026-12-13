@@ -647,7 +647,7 @@ static int run_rom(const char *path, int argc, char **argv, int first)
     u32 asyncCycles = 0;
     u32 traceFrames = 0, traceStep = 0;
     int noDpcMerge = 0, noLazyPi = 0;
-    int jitOps = 0, noJitFpu = 0, cpi = 1, cpiGiven = 0, noLink = 0, noRegCache = 0, noFpCache = 0, fastFpu = 0, fullExits = 0, noSuper = 0, noRspLoopSkip = 0, rspJit = 0, rspJitCheck = 0, noStatusFast = 0;
+    int jitOps = 0, noJitFpu = 0, cpi = 1, cpiGiven = 0, noLink = 0, noRegCache = 0, noFpCache = 0, fastFpu = 0, fullExits = 0, noSuper = 0, noRspLoopSkip = 0, rspJit = 0, rspJitCheck = 0, noRspVec = 0, noStatusFast = 0;
     H64System *ref = 0;
     int i, frames = 600, dillon = 0, info = 0, state = 0, result = 0;
     double seconds = 0;
@@ -791,6 +791,7 @@ static int run_rom(const char *path, int argc, char **argv, int first)
         else if (!strcmp(argv[i], "--no-rsp-lazy-pi")) noLazyPi = 1;
         else if (!strcmp(argv[i], "--dpc-merge")) noDpcMerge = -1;
         else if (!strcmp(argv[i], "--rsp-jit-check")) { rspJit = 1; rspJitCheck = 1; }
+        else if (!strcmp(argv[i], "--no-rsp-vec")) noRspVec = 1;   // RSP recompiler: vector multiplies, element loads/stores, moves interpreted
         else if (!strcmp(argv[i], "--cpi") && i + 1 < argc) { cpi = atoi(argv[++i]); cpiGiven = 1; }
         else if (!strcmp(argv[i], "--trace-frames") && i + 1 < argc) traceFrames = (u32)atoi(argv[++i]);
         else if (!strcmp(argv[i], "--trace-step") && i + 1 < argc) traceStep = (u32)atoi(argv[++i]);
@@ -862,6 +863,7 @@ static int run_rom(const char *path, int argc, char **argv, int first)
     if (useJit && enable_jit(sys)) return 2;
     if (rspJit && enable_rsp_jit(sys)) return 2;
     if (rspJitCheck) h64_rsp_jit_set_check(sys, 1);
+    if (noRspVec) h64_rsp_jit_set_vnative(sys, 0);
     if (jitOps && sys->jit) sys->jit->opHist = (u32 *)calloc(232 + 8192, sizeof(u32));
     if (noJitFpu && sys->jit) sys->jit->noFpu = 1;
     if (noLink && sys->jit) sys->jit->noLink = 1;

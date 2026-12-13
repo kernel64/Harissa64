@@ -78,6 +78,7 @@ void ConfigDefaults(Config *c)
     c->dpcMerge = 1;
     c->rspLazyPi = 1;
     c->rspJit = 1;
+    c->rspVec = 1;
     // The graphics default to the N64 Enhanced preset (xb_menu.cpp: 3-point
     // filter, FXAA, light sharpening; the user's choice for releases).
     c->smooth = 1;
@@ -215,6 +216,7 @@ int ConfigParseFile(Config *c, const char *path)
         else if (!strcmp(line, "dpcmerge")) c->dpcMerge = atoi(eq + 1);
         else if (!strcmp(line, "rsplazypi")) c->rspLazyPi = atoi(eq + 1);
         else if (!strcmp(line, "rspjit")) c->rspJit = atoi(eq + 1);
+        else if (!strcmp(line, "rspvec")) c->rspVec = atoi(eq + 1);
         else if (!strcmp(line, "smooth")) c->smooth = atoi(eq + 1);
         else if (!strcmp(line, "resolution")) c->resScale = atoi(eq + 1);
         else if (!strcmp(line, "texfilter")) c->texFilter = atoi(eq + 1);

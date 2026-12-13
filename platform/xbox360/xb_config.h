@@ -44,6 +44,7 @@ struct Config
     int dpcMerge;       // dpcmerge=0: libdragon homebrews' DPC batches go to the graphics worker one by one (A/B check)
     int rspLoopSkip;    // rsploopskip=0: the LLE RSP runs its wait loops instruction by instruction (A/B check)
     int rspJit;         // rspjit=0: the LLE RSP is interpreted instead of recompiled
+    int rspVec;         // rspvec=0: the RSP recompiler interprets the vector multiplies, element loads/stores and moves
     int fastFpu;        // fastfpu=0: exact COP1 (FCR31 cause/flag bits kept); 1 by default
     int smooth;         // smooth=0: no edge smoothing when frames are shown
     int resScale;       // resolution=1|2|3: internal resolution, native 320x240 x1, x2, x3 (default)
