@@ -16,6 +16,9 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <algorithm>
+#include <unordered_map>
+#include <vector>
 
 #include "../../core/rdp/h64_rdp_hires.h"
 #include "../../core/common/h64_types.h"
@@ -198,6 +201,28 @@ static int prof_cmp(const void *a, const void *b)
     const H64JitBlock *x = *(const H64JitBlock *const *)a, *y = *(const H64JitBlock *const *)b;
     double wx = (double)x->execCount * x->hotWords, wy = (double)y->execCount * y->hotWords;
     return wx < wy ? 1 : wx > wy ? -1 : 0;
+}
+
+// --rsp-prof FILE: RSP instructions run, per (IMEM address, instruction word):
+// overlays loaded at the same address count apart. Interpreter path only.
+extern void (*h64_rsp_prof_hook)(u32 pc, u32 op);
+static std::unordered_map<u64, u64> s_rspProf;
+static void rsp_prof_hook(u32 pc, u32 op) { s_rspProf[(u64)pc << 32 | op]++; }
+
+static void rsp_prof_report(const char *file)
+{
+    std::vector<std::pair<u64, u64> > v(s_rspProf.begin(), s_rspProf.end());
+    u64 total = 0;
+    size_t i;
+    FILE *f = fopen(file, "w");
+    if (!f) return;
+    for (i = 0; i < v.size(); i++) total += v[i].second;
+    std::sort(v.begin(), v.end());   // by address, then word
+    fprintf(f, "# RSP instructions: %llu\n# pc word count\n", (unsigned long long)total);
+    for (i = 0; i < v.size(); i++)
+        fprintf(f, "%03X %08X %llu\n", (u32)(v[i].first >> 32), (u32)v[i].first, (unsigned long long)v[i].second);
+    fclose(f);
+    printf("[run] RSP profile: %llu instructions, %u (pc, word) pairs written to %s\n", (unsigned long long)total, (u32)v.size(), file);
 }
 
 static void jit_prof_report(H64System *sys, const char *file)
@@ -617,7 +642,7 @@ static int run_rom(const char *path, int argc, char **argv, int first)
     int raCount = 0, raHash = 0;
     u32 watchWord = 0, watchLast = 0, watchReports = 0;
     int stopOnNops = 0;
-    const char *fbPng = 0, *rawPng = 0, *dumpRam = 0, *jitDump = 0, *jitProf = 0, *gameDb = 0;
+    const char *fbPng = 0, *rawPng = 0, *dumpRam = 0, *jitDump = 0, *jitProf = 0, *gameDb = 0, *rspProf = 0;
     int useJit = 0, lockstep = 0, noRdp = 0, hleAudio = 0, hleGfx = 0, nullRenderer = 0;
     u32 asyncCycles = 0;
     u32 traceFrames = 0, traceStep = 0;
@@ -687,6 +712,7 @@ static int run_rom(const char *path, int argc, char **argv, int first)
         else if (!strcmp(argv[i], "--dump-ram") && i + 1 < argc) dumpRam = argv[++i];
         else if (!strcmp(argv[i], "--jit-dump") && i + 1 < argc) jitDump = argv[++i];
         else if (!strcmp(argv[i], "--jit-prof") && i + 1 < argc) jitProf = argv[++i];
+        else if (!strcmp(argv[i], "--rsp-prof") && i + 1 < argc) rspProf = argv[++i];
         else if (!strcmp(argv[i], "--wav") && i + 1 < argc) wavPath = argv[++i];
         else if (!strcmp(argv[i], "--save-dir") && i + 1 < argc) saveDir = argv[++i];
         else if (!strcmp(argv[i], "--load-state") && i + 1 < argc) loadState = argv[++i];
@@ -1006,6 +1032,7 @@ static int run_rom(const char *path, int argc, char **argv, int first)
         if (cpiGiven) { sys->cpu.cpi = (u32)(cpi > 0 ? cpi : 1); if (ref) ref->cpu.cpi = sys->cpu.cpi; }
     }
     if (moreFrames) limit = sys->cpu.cycles + (u64)moreFrames * sys->vi.frameCycles;   // --more-frames N: N frames after the state
+    if (rspProf) h64_rsp_prof_hook = rsp_prof_hook;   // counted from here (after --load-state)
     if (inputAfterLoad && loadState)
     {
         // --input-after-load: the --input frames count from the state's frame.
@@ -1228,6 +1255,7 @@ static int run_rom(const char *path, int argc, char **argv, int first)
         printf("\n");
     }
     if (sys->jit && jitProf) jit_prof_report(sys, jitProf);
+    if (rspProf) { h64_rsp_prof_hook = 0; rsp_prof_report(rspProf); }
     if (sys->jit)
         printf("[jit] links: %u of %u records used, %llu made; TLB checks failed %llu, remapped blocks unlinked %llu\n",
                sys->jit->linkCount, sys->jit->linkCap, (unsigned long long)sys->jit->stats.linksMade,
