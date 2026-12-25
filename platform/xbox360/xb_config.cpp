@@ -39,6 +39,7 @@ void ConfigDefaults(Config *c)
     c->cheatsAt = 0;
     c->cheatOn = -1;
     c->achievements = 0;
+    c->xboxAch = 0;
     c->achAt = 0;
     c->raTest = 0;
     c->noNet = 0;
@@ -179,6 +180,7 @@ int ConfigParseFile(Config *c, const char *path)
         else if (!strcmp(line, "cheatsat")) c->cheatsAt = (u32)atoi(eq + 1);
         else if (!strcmp(line, "cheaton")) c->cheatOn = atoi(eq + 1);
         else if (!strcmp(line, "achievements")) c->achievements = atoi(eq + 1);
+        else if (!strcmp(line, "xboxach")) c->xboxAch = atoi(eq + 1) != 0;
         else if (!strcmp(line, "achat")) c->achAt = (u32)atoi(eq + 1);
         else if (!strcmp(line, "ratest")) c->raTest = atoi(eq + 1);
         else if (!strcmp(line, "nonet")) c->noNet = atoi(eq + 1);
@@ -281,7 +283,7 @@ int ConfigWriteMenuKeys(const Config *c, const char *path, int withLastRom)
             c->texFilter, c->sharpen, c->blur, c->screen, c->brightness, c->vsync, c->stretch, c->deflicker);
     fprintf(f, "zoom=%d\nposx=%d\nposy=%d\nrumble=%d\nhdtextures=%d\nhud=%d\nwspatch=%d\npillar=%d\n", c->zoom, c->offsetX, c->offsetY,
             c->rumble, c->hdTextures, c->hud, c->wsPatch, c->pillar);
-    if (withLastRom) fprintf(f, "artdownload=%d\nachievements=%d\n", c->artDownload, c->achievements);
+    if (withLastRom) fprintf(f, "artdownload=%d\nachievements=%d\nxboxach=%d\n", c->artDownload, c->achievements, c->xboxAch);
     if (!withLastRom && c->cheats[0]) fprintf(f, "cheats=%s\n", c->cheats);   // a game's own: the Cheats page's choices
     if (!withLastRom && c->hdPack[0]) fprintf(f, "hdpack=%s\n", c->hdPack);   // a game's own: the HD textures page's choice
     // Controls: "map=default" first (a game's profile then undoes custom

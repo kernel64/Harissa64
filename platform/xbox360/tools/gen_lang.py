@@ -235,7 +235,7 @@ def main():
         onoff = [t["ON"], t["OFF"]]
         menus = {
             "settings": [("CPU_NEXT", [t["RECOMPILER"], t["INTERPRETER"]], 1), ("RSP_NEXT", ["HLE"], 1), ("AUDIO_MARGIN", ["500 ms"], 1),
-                         ("SHOW_FPS", [t["OFF"], t["FPS_ONLY"], t["FPS_CPU"], t["FPS_ALL"]], 1), ("PICTURE", [], 1), ("EFFECTS", [], 1), ("INTERFACE", [], 1), ("ADVANCED", [], 1), ("ACHIEVEMENTS", [], 1), ("RA_ENABLE", onoff, 1), ("RA_ACCOUNT", [t["RA_NOT_CONNECTED"], t["RA_CONNECTING"]], 0), ("CONTROLS", [t["CUSTOM"], t["DEFAULT"]], 0),
+                         ("SHOW_FPS", [t["OFF"], t["FPS_ONLY"], t["FPS_CPU"], t["FPS_ALL"]], 1), ("PICTURE", [], 1), ("EFFECTS", [], 1), ("INTERFACE", [], 1), ("ADVANCED", [], 1), ("ACHIEVEMENTS", [], 1), ("RA_ENABLE", onoff, 1), ("RA_ACCOUNT", [t["RA_NOT_CONNECTED"], t["RA_CONNECTING"]], 0), ("XACH_ENABLE", onoff, 1), ("CONTROLS", [t["CUSTOM"], t["DEFAULT"]], 0),
                          ("LANGUAGE", names, 1), ("ART_DOWNLOADS", onoff, 1), ("ART_ALL", [], 1), ("SAVE_ALL", [], 1),
                          ("SAVE_GAME", [], 1), ("BACK", [], 1)],
             "graphics": [("PRESET", [t["PRESET_ORIGINAL"], t["PRESET_ENHANCED"], t["PRESET_SMOOTH"], t["PRESET_CRT"], t["CUSTOM"]], 1),
@@ -319,7 +319,7 @@ def main():
             check(code, "pill " + key, width(t[key].replace("%u", "100").replace("%%", "%"), 15, True) + 30 + 16, 260)
         for key in ("UPDATE_AVAILABLE", "NO_DOWNLOADS", "GETTING_ART", "ART_DONE_LOST", "STATE_SAVED", "STATE_WRITE_FAILED", "NO_STATE",
                     "STATE_LOAD_FAILED", "STATE_LOADED", "SLOT_SAVED", "SLOT_EMPTY", "KEEP_HOLDING", "NOT_SAVED_SCRIPT", "SAVED_ALL", "SAVED_GAME",
-                    "SETTINGS_WRITE_FAILED", "GAME_RESET"):
+                    "SETTINGS_WRITE_FAILED", "GAME_RESET", "XACH_WARN"):
             check(code, "toast " + key, width(t[key], 21, False) + 72, 1280 - 128)
         # Update window (xb_menu.cpp update_panel): 900 wide, text 48 in on each side.
         inner = 900 - 96

@@ -129,6 +129,7 @@ Downloads the box art and info of every game in your list in one go. You can kee
 
 - **RetroAchievements**: on or off (off by default). For all games; kept at once.
 - **Account**: shows the connected account. Pick it to connect (user name, then password, on the Xbox keyboard) or to disconnect.
+- **Xbox 360 achievements**: on or off (off by default). Harissa64's own achievements, written to your Xbox profile. Use an offline profile: one that goes online can get banned for them. For all games; kept at once.
 
 See the README for how achievements work.
 

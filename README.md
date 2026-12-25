@@ -144,7 +144,7 @@ When a game starts, a message says how many achievements you already have. When 
 - Achievements stop for a game as soon as a cheat is turned on, until the game is started again without it.
 - Picking **Account** again disconnects.
 
-Harissa64 also has its own Xbox 360 achievements, shown in your profile like any game's (sign in with a profile first). Most are earned by unlocking RetroAchievements; a few by using the emulator (a save state, an HD texture pack, a favourite, another language).
+Harissa64 also has its own Xbox 360 achievements, shown in your profile like any game's (sign in with a profile first). They are off by default: turn them on in **Settings > Achievements > Xbox 360 achievements**. Use an offline profile: one that goes online can get banned for them. Most are earned by unlocking RetroAchievements; a few by using the emulator (a save state, an HD texture pack, a favourite, another language).
 
 ## Saves
 

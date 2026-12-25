@@ -201,7 +201,7 @@ enum { IT_BACK = 0, IT_PICTURE, IT_EFFECTS, IT_CONTROLS, IT_INTERFACE, IT_ADVANC
        IT_PRESET, IT_FILTER, IT_HD, IT_SMOOTH, IT_SHARPEN, IT_BLUR, IT_SCREEN, IT_DEFLICKER,      // Effects
        IT_LANGUAGE, IT_FPS, IT_ART, IT_ART_ALL,                                                   // Interface
        IT_CPU, IT_HLE, IT_AUDIO, IT_VSYNC,                                                        // Advanced
-       IT_ACH, IT_RA_ON, IT_RA_ACCOUNT };                                                         // Achievements
+       IT_ACH, IT_RA_ON, IT_RA_ACCOUNT, IT_XACH_ON };                                                         // Achievements
 
 // Graphics presets (the user's table): texture filter, smoothing, sharpening,
 // blur, screen effect. The resolution stays as it is.
@@ -329,6 +329,7 @@ static void settings_values(UiMenu *m, const Config *c)
         }
         case IT_LANGUAGE: sprintf(v, "< %s >", Tr(T_LANG_NAME)); break;
         case IT_RA_ON: sprintf(v, "< %s >", onoff(c->achievements)); break;
+        case IT_XACH_ON: sprintf(v, "< %s >", onoff(c->xboxAch)); break;
         case IT_RA_ACCOUNT:
         {
             int st = XbRaState();
@@ -400,9 +401,10 @@ static void settings_page(UiMenu *m, const Config *c, int page)
             row(m, IT_ART_ALL, T_ART_ALL);
         }
         break;
-    case PG_ACH:   // RetroAchievements: on or off, and the account
+    case PG_ACH:   // RetroAchievements: on or off, and the account; the emulator's own Xbox 360 ones
         row(m, IT_RA_ON, T_RA_ENABLE);
         row(m, IT_RA_ACCOUNT, T_RA_ACCOUNT);
+        row(m, IT_XACH_ON, T_XACH_ENABLE);
         break;
     case PG_ADVANCED:
         row(m, IT_CPU, T_CPU_NEXT);
@@ -1022,6 +1024,13 @@ int SettingsInput(UiMenu *m, Config *c, int perGame, WORD down)
         if (s_langPath[0] && !ConfigWriteKey(s_langPath, "achievements", c->achievements ? "1" : "0")) H64_WARN("[ra] cannot write %s", s_langPath);
         changed = 0;
         break;
+    case IT_XACH_ON:
+        // For all games, kept at once.
+        c->xboxAch = !c->xboxAch;
+        XbAchSetOn(c->xboxAch);
+        if (s_langPath[0] && !ConfigWriteKey(s_langPath, "xboxach", c->xboxAch ? "1" : "0")) H64_WARN("[ach] cannot write %s", s_langPath);
+        settings_values(m, c);
+        return c->xboxAch ? SET_XACH_WARN : SET_NONE;
     case IT_RA_ACCOUNT: changed = 0; break;
     default: changed = 0; break;
     }
@@ -1508,6 +1517,7 @@ static int settings_loop(IDirect3DDevice9 *dev, Config *c, const char *settingsP
 {
     UiMenu m;
     UiInput in;
+    DWORD warnAt = 0;   // when the Xbox 360 achievements were turned on (0: no message)
     UiInputInit(&in);
     SettingsBuild(&m, c, 0);
     s_browser = 1;
@@ -1550,6 +1560,8 @@ static int settings_loop(IDirect3DDevice9 *dev, Config *c, const char *settingsP
             continue;
         }
         if (r == SET_BACK) { s_browser = 0; return 0; }
+        if (r == SET_XACH_WARN) { warnAt = GetTickCount(); if (!warnAt) warnAt = 1; }
+        else if (!c->xboxAch) warnAt = 0;
         if (r == SET_ART_ALL) { s_browser = 0; return 1; }
         if (r == SET_SAVE_ALL)
         {
@@ -1561,6 +1573,12 @@ static int settings_loop(IDirect3DDevice9 *dev, Config *c, const char *settingsP
         UiBegin(dev);
         UiBackdrop();
         UiMenuDraw(&m);
+        if (warnAt)
+        {
+            DWORD age = GetTickCount() - warnAt;
+            if (age < 6000) UiToast(Tr(T_XACH_WARN), (float)age, 6000.0f);
+            else warnAt = 0;
+        }
         UiEnd();
         dev->Present(NULL, NULL, NULL, NULL);
         Sleep(16);

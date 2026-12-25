@@ -20,6 +20,7 @@ static AchSlot s_slots[XB_ACH_COUNT + 1];
 static u8 s_asked[XB_ACH_COUNT + 1];
 static CRITICAL_SECTION s_lock;
 static int s_ready, s_enabled;
+static volatile int s_on;   // the player's choice
 
 void XbAchInit(int enabled)
 {
@@ -31,11 +32,17 @@ void XbAchInit(int enabled)
     s_enabled = enabled;
 }
 
+void XbAchSetOn(int on)
+{
+    if (!!on != s_on) H64_INFO("[ach] Xbox 360 achievements: %s", on ? "on" : "off");
+    s_on = !!on;
+}
+
 void XbAchUnlock(int id)
 {
     DWORD user, r;
     AchSlot *s;
-    if (!s_ready || !s_enabled || id < 1 || id > XB_ACH_COUNT) return;
+    if (!s_ready || !s_enabled || !s_on || id < 1 || id > XB_ACH_COUNT) return;
     EnterCriticalSection(&s_lock);
     if (s_asked[id])
     {

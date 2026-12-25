@@ -97,6 +97,7 @@ struct Config
     u32 cheatsAt;       // cheatsat=N: the same, showing the Cheats page (remote checks)
     int cheatOn;        // cheaton=N: cheat N of the list is on from the start (remote checks; -1: none)
     int achievements;   // achievements=1: RetroAchievements on (Settings > Achievements; all games)
+    int xboxAch;        // xboxach=1: the emulator's own Xbox 360 achievements, written to the profile (Settings > Achievements; all games)
     u32 achAt;          // achat=N: the in-game menu opens at VI N on the Achievements page (remote checks)
     u32 raToast;        // ratoast=N: at VI N, the unlock message of the game's first achievement is shown (nothing is unlocked)
     int noNet;          // nonet=1: the network is off for this run; 2: only the achievement badges' downloads fail (checks)

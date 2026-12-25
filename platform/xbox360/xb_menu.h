@@ -31,7 +31,8 @@ void UiMenuDraw(const UiMenu *m);   // between UiBegin and UiEnd
 void UiMenuNavigate(UiMenu *m, WORD down);
 
 // ---- Settings (cpu, hle, audio margin, FPS display, the Graphics and Controls pages) ----
-enum { SET_NONE = 0, SET_CHANGED, SET_BACK, SET_SAVE_ALL, SET_SAVE_GAME, SET_ART_ALL, SET_LANGUAGE };
+enum { SET_NONE = 0, SET_CHANGED, SET_BACK, SET_SAVE_ALL, SET_SAVE_GAME, SET_ART_ALL, SET_LANGUAGE,
+       SET_XACH_WARN };   // the Xbox 360 achievements were turned on: show T_XACH_WARN
 // Fills the menu from *c; `perGame` adds "Save for this game".
 void SettingsBuild(UiMenu *m, const Config *c, int perGame);
 // Applies one input to *c and the menu; returns SET_*. The Language row

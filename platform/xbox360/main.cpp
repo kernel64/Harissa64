@@ -1375,6 +1375,7 @@ static int GameMenu(H64System *sys, H64Renderer *renderer, Config *c)
                 s_showFps = c->showFps;
                 s_rumbleOn = c->rumble;
             }
+            else if (r == SET_XACH_WARN) OsdText(Tr(T_XACH_WARN), 6000, NULL);
             else if (r == SET_SAVE_ALL || r == SET_SAVE_GAME)
             {
                 const char *path = r == SET_SAVE_ALL ? s_settingsPath : s_profilePath;
@@ -2101,6 +2102,7 @@ int __cdecl main()
     if (cfg.xenia || !cfg.fpuFlags) h64_fenv_disable_host_flags();
     // Xbox achievements: not in Xenia, and not during scripted checks (they would unlock on the tester's profile).
     XbAchInit(!cfg.xenia && !cfg.input.count && !cfg.exitAfter && !cfg.shotCount && !cfg.saveStateAt && cfg.controlsTest < 0 && !cfg.hdPage);
+    XbAchSetOn(cfg.xboxAch);   // off by default; settings.ini (below) has the last word
     // RetroAchievements: off until a settings file or the menu turns it on.
     NetTestOff(cfg.noNet);
     XbRaInit(s_logDrive, 0, OsdText);
@@ -2198,6 +2200,7 @@ int __cdecl main()
                 base = cfg;
                 ConfigParseFile(&base, s_settingsPath);
                 XbRaSetEnabled(base.achievements);   // connects in the background when an account is kept
+                XbAchSetOn(base.xboxAch);
                 if (!RomBrowser(dev, &base, s_settingsPath, path, sizeof(path))) break;
                 if (cfg.autoStart > 0) { cfg.autoStart--; cfg.autoIndex++; }
                 game = base;
