@@ -52,3 +52,5 @@ re64_depth|ResidentEvil64 10-31-26 smooth.z64|re64_user1.h64s|2223||120|resoluti
 lylat_boot|Lylat Wars (E).zip|-|0||900|resolution=3
 # Spider-Man (U): boot code copied from the ROM with a PI_STATUS wait per word (stuck before b10ae7e: links out of wait loops)
 spiderman_boot|Spider-Man (U).zip|-|0||1100|resolution=3
+# Banjo-Kazooie underwater (GitHub issue #38): full-screen fog colour tint, drawn opaque black before blend_fog_tint
+i38_bk_under|Banjo-Kazooie (U) (V1.0).zip|i38_bk_under.h64s|0||60|

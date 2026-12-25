@@ -93,3 +93,4 @@ tnd_user1|007 - Tomorrow Never Dies 64.zip|tnd_user1.h64s|120|
 re64_user1|ResidentEvil64 10-31-26 smooth.z64|re64_user1.h64s|120|
 ps2_user1|Pokemon Stadium 2 (U).zip|ps2_user1.h64s|120|
 ps2_user2|Pokemon Stadium 2 (U).zip|ps2_user2.h64s|120|A@10-13
+i38_bk_under|Banjo-Kazooie (U) (V1.0).zip|i38_bk_under.h64s|120|

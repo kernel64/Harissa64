@@ -682,8 +682,10 @@ static const char *a_c(u32 s)
 
 // KEY_LODLIN: with KEY_LOD and without KEY_3POINT, bilinear (else point).
 // KEY_FOG: fog by shade alpha; KEY_FOGC: fog by the combined alpha (2 cycles).
+// Both (they exclude each other, and the key has no bit left): the fog colour
+// itself, whatever the combiner gave (blend_fog_tint).
 enum { KEY_TWO_CYCLE = 1, KEY_FOG = 2, KEY_DEPTH = 4, KEY_3POINT = 8, KEY_ADITHER = 16, KEY_LOD = 32, KEY_LODLIN = 64,
-       KEY_FOGC = 128 };
+       KEY_FOGC = 128, KEY_FOGONLY = KEY_FOG | KEY_FOGC };
 #define TRI_ZOUT 0x100   // batch flag beside H64_TRI_*: a vertex Z outside the RDP range
 
 // In the second cycle the RDP's TEXEL0 input is texel 1 and TEXEL1 is the next
@@ -916,7 +918,8 @@ static IDirect3DPixelShader9 *combiner_shader(Xenos *x, u32 flags)
               s_psWrap9Source, (flags & KEY_3POINT) ? s_ps3PointSource : "", lodsrc,
               (flags & KEY_DEPTH) ? "float d : DEPTH;" : "",
               texs,
-              c0, c1, (flags & KEY_FOG) ? "  comb.rgb = lerp(comb.rgb, fogc.rgb, shade.a);\n" :
+              c0, c1, (flags & KEY_FOGONLY) == KEY_FOGONLY ? "  comb.rgb = fogc.rgb;\n" :
+                      (flags & KEY_FOG) ? "  comb.rgb = lerp(comb.rgb, fogc.rgb, shade.a);\n" :
                       (flags & KEY_FOGC) ? "  comb.rgb = lerp(comb.rgb, fogc.rgb, saturate(comb.a));\n" : "",
               // Dithered alpha compare: the RDP keeps a pixel whose alpha is at
               // least a random threshold (pixel noise): a grainy translucency.
@@ -3324,6 +3327,16 @@ static void set_color_const(Xenos *x, u32 reg, u32 rgba)
     x->dev->SetPixelShaderConstantF(reg, c, 1);
 }
 
+// The last blender cycle is fog colour * fog alpha + mem * (1 - fog alpha): a
+// tint over the picture, the combiner's colour unused (Banjo-Kazooie and
+// Banjo-Tooie lay one over the whole screen underwater; drawn opaque with the
+// combiner's black, the screen was black, GitHub issue #38).
+static int blend_fog_tint(const H64RdpState *st, int lastCycle)
+{
+    const u8 *b = st->blend[lastCycle];
+    return (st->depthBlendFlags & DB_FORCE_BLEND) && b[0] == 3 && b[1] == 1 && b[2] == 1 && b[3] == 0;
+}
+
 // Blender: the last cycle's (P * A + M * B) mapped to GPU blending.
 static void set_blend(Xenos *x, int lastCycle)
 {
@@ -3338,11 +3351,12 @@ static void set_blend(Xenos *x, int lastCycle)
         x->dev->SetRenderState(D3DRS_SRCBLEND, D3DBLEND_SRCALPHA);
         x->dev->SetRenderState(D3DRS_DESTBLEND, D3DBLEND_INVSRCALPHA);
     }
-    else if (force && b[0] == 0 && b[2] == 1 && b[3] == 0 && (b[1] == 1 || b[1] == 3))
+    else if (blend_fog_tint(st, lastCycle) || (force && b[0] == 0 && b[2] == 1 && b[3] == 0 && (b[1] == 1 || b[1] == 3)))
     {
         // in * A + mem * (1 - A) with A the fog colour's alpha (or zero): a
         // constant blend factor. Bomberman 64 fades its title with a
         // full-screen rectangle blended so; drawn opaque, the title was black.
+        // Or the fog colour * A (the shader's KEY_FOGONLY gives the colour).
         u32 a = b[1] == 1 ? (st->fogColor & 0xFF) : 0;
         x->dev->SetRenderState(D3DRS_ALPHABLENDENABLE, TRUE);
         x->dev->SetRenderState(D3DRS_SRCBLEND, D3DBLEND_BLENDFACTOR);
@@ -3599,6 +3613,7 @@ static void setup_combined(Xenos *x, int hasDepth, TexBinding *tb0, TexBinding *
     // iss64: the grass 15-17 % too dark). Not in one cycle, where the blender
     // without force blend gives the fog colour itself.
     if (two && b0[0] == 3 && b0[1] == 0 && b0[2] == 0 && b0[3] == 0) flags |= KEY_FOGC;
+    if (blend_fog_tint(st, two ? 1 : 0)) flags |= KEY_FOGONLY;
     if (zOut && hasDepth && (st->depthBlendFlags & (DB_DEPTH_TEST | DB_DEPTH_UPDATE))) flags |= KEY_DEPTH;
     if (x->texFilter == 0 && (st->rasterFlags & RS_SAMPLE_QUAD) && !(st->rasterFlags & RS_COPY)) flags |= KEY_3POINT;
     if (x->sys->options.gfxAlphaDither && (st->rasterFlags & (RS_ALPHA_TEST | RS_ALPHA_TEST_DITHER)) == (RS_ALPHA_TEST | RS_ALPHA_TEST_DITHER))
