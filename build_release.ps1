@@ -28,7 +28,10 @@
     Saves and settings are created by the emulator on the console. No ROMs,
     saves, logs or local settings are ever packaged.
 
-    The zip is never committed: with -Publish it is attached to a new GitHub
+    release\silverdash-app.json describes the zip for the Silverdash360 store
+    (GitHub issue #39), which reads it from the latest GitHub release.
+
+    The zip is never committed: with -Publish both are attached to a new GitHub
     release v<version> (gh CLI), made on master's commit on GitHub, so push
     master first.
 
@@ -199,6 +202,23 @@ finally { $zipFile.Dispose() }
 $size = [math]::Round((Get-Item $zip).Length / 1MB, 2)
 Step "Done: release\Harissa64-$version.zip ($size MB, $count entries)"
 
+# ----------------------------------------------------- store manifest --
+# Read by the Silverdash360 store (format: FORMAT.md in Digiex/Silverdash360-Store).
+$manifest = Join-Path $releaseDir 'silverdash-app.json'
+$json = [ordered]@{
+    schema = 1
+    name = 'Harissa64'
+    version = $version
+    category = 'apps'
+    format = 'xex'
+    package = "Harissa64-$version.zip"
+    summary = 'Nintendo 64 emulator for the Xbox 360.'
+    license = 'GPL-2.0-only'
+    needs = 'Your own game dumps'
+} | ConvertTo-Json
+[IO.File]::WriteAllText($manifest, $json.Replace("`r`n", "`n") + "`n", (New-Object System.Text.UTF8Encoding($false)))
+Step "Wrote release\silverdash-app.json"
+
 # -------------------------------------------------------------- publish --
 if ($Publish) {
     if (-not $NotesFile -or -not (Test-Path $NotesFile)) { throw "-Publish needs -NotesFile with the release notes." }
@@ -213,7 +233,7 @@ if ($Publish) {
     $text += "`n`nDownload ``Harissa64-$version.zip``, extract it and copy the ``Harissa64`` folder to the console (see INSTALL.txt in the zip).`n"
     [System.IO.File]::WriteAllText($notes, $text, (New-Object System.Text.UTF8Encoding($false)))
     Step "Publishing GitHub release $tag"
-    & gh release create $tag $zip --target master --title "Harissa64 $version" --notes-file $notes 2>&1 | Write-Host
+    & gh release create $tag $zip $manifest --target master --title "Harissa64 $version" --notes-file $notes 2>&1 | Write-Host
     if ($LASTEXITCODE -ne 0) { throw "gh release create failed." }
     $ErrorActionPreference = 'Stop'
     Step "Published: $tag"
