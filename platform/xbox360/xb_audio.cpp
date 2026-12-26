@@ -1,11 +1,13 @@
 // Harissa64 V2 - XAudio2 output (see xb_audio.h).
 //
-// Continuity, as V1 does it (xenon/xbox360_audio.cpp on master):
-//  - Rate control: when the emulation runs a little slow (or fast), the
-//    playback rate is steered toward a TARGET_MS fill of the queue with
-//    SetFrequencyRatio (RATE_MIN..RATE_MAX, smoothed per submit), so a few
-//    percent of speed difference stretches the sound instead of cutting it.
-//    The fill is measured just before each submit.
+// Continuity:
+//  - Stretching: when the emulation runs late the queue empties. Sound is then
+//    made longer at the same pitch (core/audio/h64_stretch.*), the more the
+//    emptier the queue, up to twice as long. Until 2.2.2 the whole playback
+//    was slowed down instead (down to 0.90, as V1): any hitch bent the music
+//    for some ten seconds, even at full speed (GitHub issue #40).
+//  - Drift: the frequency ratio only follows the small difference between the
+//    clocks, within half a percent (not audible).
 //  - Re-buffering: after an underrun the voice is paused until START_MS is
 //    queued again, which turns many tiny gaps into one short pause.
 #include "xb_audio.h"
@@ -17,6 +19,7 @@
 #include <stdlib.h>
 #include <string.h>
 
+#include "../../core/audio/h64_stretch.h"
 #include "../../core/common/h64_log.h"
 
 #define SLOTS 64   // one game buffer (~23 ms) per slot: 500 ms of margin needs ~22
@@ -24,10 +27,11 @@
 static int s_targetMs = XB_AUDIO_DEFAULT_MS;   // fill the rate control aims for (the pacing threshold)
 #define TARGET_MS s_targetMs
 #define START_MS (s_targetMs * 3 / 5)          // queued before (re)starting playback
-#define RATE_GAIN 0.10f                    // rate change at an empty queue
-#define RATE_MIN 0.90f
-#define RATE_MAX 1.02f
-#define RATE_SMOOTH 0.05f                  // per submit, to avoid audible wobble
+#define RATE_MIN 0.995f
+#define RATE_MAX 1.005f
+#define RATE_SMOOTH 0.05f                  // per submit
+#define STRETCH_FILL 0.85f                 // queue fill (of the target) under which sound is stretched
+#define STRETCH_GAIN 1.2f
 
 static IXAudio2 *s_xa;
 static IXAudio2MasteringVoice *s_master;
@@ -40,6 +44,8 @@ static XbAudioStats s_stats;
 static u64 s_framesSubmitted;
 static int s_playing;
 static float s_ratio, s_ratioApplied;
+static H64Stretch s_stretch;
+static s16 s_stretchOut[H64_STRETCH_MAX_OUT * 2];
 static u64 s_periodFrames;   // frames submitted since the last stats reset
 static char s_dumpPath[64];  // wavdump=: where the sound goes, and the buffer filling up
 static u8 *s_dump;
@@ -131,6 +137,7 @@ static int create_voice(u32 rate)
     s_framesSubmitted = 0;
     s_playing = 0;
     s_ratio = s_ratioApplied = 1.0f;
+    h64_stretch_reset(&s_stretch, rate);
     H64_INFO("[audio] voice at %u Hz", rate);
     return 0;
 }
@@ -144,12 +151,40 @@ static u32 pending_frames(u32 *queued)
     return vs.SamplesPlayed >= s_framesSubmitted ? 0 : (u32)(s_framesSubmitted - vs.SamplesPlayed);
 }
 
+static u32 queued_buffers(void)
+{
+    XAUDIO2_VOICE_STATE vs;
+    s_voice->GetState(&vs);
+    return vs.BuffersQueued;
+}
+
+// Queues frames stereo frames, in as many slots as needed. Returns the frames queued.
+static u32 submit_frames(const u8 *p, u32 frames)
+{
+    u32 done = 0;
+    while (done < frames)
+    {
+        XAUDIO2_BUFFER b;
+        u32 n = frames - done > SLOT_BYTES / 4 ? SLOT_BYTES / 4 : frames - done;
+        if (queued_buffers() >= SLOTS - 1) { s_stats.dropped++; break; }   // full: drop rather than overwrite a queued slot
+        memcpy(s_slots[s_next], p + done * 4, n * 4);
+        memset(&b, 0, sizeof(b));
+        b.AudioBytes = n * 4;
+        b.pAudioData = s_slots[s_next];
+        if (FAILED(s_voice->SubmitSourceBuffer(&b, NULL))) { s_stats.dropped++; break; }
+        s_next = (s_next + 1) % SLOTS;
+        s_framesSubmitted += n;
+        done += n;
+    }
+    return done;
+}
+
 void xb_audio_sink(void *user, const u8 *samples, u32 len, u32 rate)
 {
-    XAUDIO2_BUFFER b;
-    u32 queued, pending, frames;
+    u32 queued, pending, frames, i, made = 0;
+    float fill, stretch = 1.0f;
     (void)user;
-    if (!s_xa || !s_master || len == 0 || rate < 4000 || rate > 96000) return;
+    if (!s_xa || !s_master || len < 4 || rate < 4000 || rate > 96000) return;
     if (s_dump)
     {
         u32 n = len & ~3u;
@@ -169,24 +204,30 @@ void xb_audio_sink(void *user, const u8 *samples, u32 len, u32 rate)
         s_playing = 0;
         s_stats.underruns++;
     }
-    if (queued >= SLOTS - 1) { s_stats.dropped++; return; }   // full: drop rather than overwrite a queued slot
-    if (len > SLOT_BYTES) len = SLOT_BYTES;
     len &= ~3u;
     frames = len / 4;
-    memcpy(s_slots[s_next], samples, len);
-    memset(&b, 0, sizeof(b));
-    b.AudioBytes = len;
-    b.pAudioData = s_slots[s_next];
-    s_voice->SubmitSourceBuffer(&b, NULL);
-    s_next = (s_next + 1) % SLOTS;
-    s_framesSubmitted += frames;
     s_periodFrames += frames;
     s_stats.buffers++;
     s_lastSubmit = GetTickCount();
+    // The queue's fill with half of this buffer, 1 = the target.
+    fill = ((float)pending + (float)frames * 0.5f) / ((float)s_rate * TARGET_MS / 1000.0f);
+    if (s_playing && fill < STRETCH_FILL)
+    {
+        float d = (STRETCH_FILL - fill) / STRETCH_FILL;
+        stretch += STRETCH_GAIN * d * d;   // gentle near the target, strong near empty
+    }
+    // The samples are big-endian, as the console's own s16.
+    for (i = 0; i < frames; i += H64_STRETCH_CHUNK)
+    {
+        u32 n = frames - i > H64_STRETCH_CHUNK ? H64_STRETCH_CHUNK : frames - i;
+        n = (u32)h64_stretch_run(&s_stretch, (const s16 *)(samples + i * 4), (int)n, stretch, s_stretchOut);
+        made += submit_frames((const u8 *)s_stretchOut, n);
+    }
+    s_stats.stretchPermille = (u32)(made * 1000 / frames);
 
     if (!s_playing)
     {
-        if (pending + frames >= s_rate * START_MS / 1000 || queued + 1 >= SLOTS - 1)
+        if (pending + made >= s_rate * START_MS / 1000 || queued_buffers() >= SLOTS - 1)
         {
             s_voice->Start(0, XAUDIO2_COMMIT_NOW);
             s_playing = 1;
@@ -194,13 +235,11 @@ void xb_audio_sink(void *user, const u8 *samples, u32 len, u32 rate)
         return;
     }
     {
-        // Rate control on the fill before this submit.
-        float fill = (float)pending / (float)(s_rate * TARGET_MS / 1000);
-        float target = 1.0f + RATE_GAIN * (fill - 1.0f);
+        float target = 1.0f + 0.03f * (fill - 1.0f);
         if (target < RATE_MIN) target = RATE_MIN;
         if (target > RATE_MAX) target = RATE_MAX;
         s_ratio += (target - s_ratio) * RATE_SMOOTH;
-        if (fabsf(s_ratio - s_ratioApplied) > 0.002f)
+        if (fabsf(s_ratio - s_ratioApplied) > 0.0005f)
         {
             s_voice->SetFrequencyRatio(s_ratio, XAUDIO2_COMMIT_NOW);
             s_ratioApplied = s_ratio;
@@ -243,10 +282,11 @@ void xb_audio_stats(XbAudioStats *out, int reset)
     if (reset) { lastPlayed = played; lastTick = now; s_periodFrames = 0; }
     if (reset)
     {
-        u32 ratio = s_stats.ratioPermille, fill = s_stats.fillMs;
+        u32 ratio = s_stats.ratioPermille, fill = s_stats.fillMs, stretch = s_stats.stretchPermille;
         memset(&s_stats, 0, sizeof(s_stats));
         s_stats.ratioPermille = ratio;
         s_stats.fillMs = fill;
+        s_stats.stretchPermille = stretch;
     }
 }
 
