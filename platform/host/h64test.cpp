@@ -509,13 +509,29 @@ static void hash_vertex(const H64RenderVertex *v)
     memcpy(w, v, sizeof(w));
     for (k = 0; k < 10; k++) hash_word(w[k]);
 }
+// What a GPU renderer leaves to the software RDP in memory (profile
+// gfxSoftSmall): off-screen images whole. Copies of the frame itself into
+// them come out black here (there is no frame).
+static void null_command(H64System *sys, const u64 *w, u32 n)
+{
+    H64RdpState *st = h64_rdp_state(sys);
+    u32 op = (u32)(w[0] >> 56) & 0x3F, lo, hi;
+    int draws = op == 0x24 || op == 0x25 || op == 0x36 || (op >= 0x08 && op <= 0x0F);
+    if (draws && h64_rdp_small_image(sys, st, op))
+    {
+        h64_rdp_draw_small(sys, w, n, &lo, &hi);
+        h64_jit_notify_write(sys, lo, hi - lo);
+    }
+    else
+        h64_rdp_command(sys, w, n);
+}
 static void null_rdp(void *user, const u64 *w, u32 n)
 {
     u32 k;
     for (k = 0; k < n; k++) { hash_word((u32)(w[k] >> 32)); hash_word((u32)w[k]); }
     s_nullCmds++;
     h64_rtdump_rdp((H64System *)user, w, n);
-    h64_rdp_command((H64System *)user, w, n);
+    null_command((H64System *)user, w, n);
 }
 static void null_triangle(void *user, const H64RenderVertex *a, const H64RenderVertex *b, const H64RenderVertex *c,
                           u32 flags, u32 tile, u32 levels)
@@ -524,6 +540,12 @@ static void null_triangle(void *user, const H64RenderVertex *a, const H64RenderV
     hash_vertex(a); hash_vertex(b); hash_vertex(c);
     hash_word(flags); hash_word(tile); hash_word(levels);
     s_nullTris++;
+    if (h64_rdp_small_image((H64System *)user, h64_rdp_state((H64System *)user), 0x08))
+    {
+        u64 w[22];
+        u32 n = h64_rdp_build_triangle(a, b, c, flags, tile, levels, w);
+        null_command((H64System *)user, w, n);
+    }
 }
 static void null_viewport(void *user, float x0, float x1)
 {

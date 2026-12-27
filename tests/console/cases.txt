@@ -54,3 +54,7 @@ lylat_boot|Lylat Wars (E).zip|-|0||900|resolution=3
 spiderman_boot|Spider-Man (U).zip|-|0||1100|resolution=3
 # Banjo-Kazooie underwater (GitHub issue #38): full-screen fog colour tint, drawn opaque black before blend_fog_tint
 i38_bk_under|Banjo-Kazooie (U) (V1.0).zip|i38_bk_under.h64s|0||60|
+# Pokemon Snap (E) (GitHub issue #41): the Pokemon at the cursor is found ("Press Z to aim"), then the photos of a course (black before)
+i41_snap_aim|Pokemon Snap (Europe).zip|i41_snap_ride.h64s|0||300|
+i41_snap_photo|Pokemon Snap (Europe).zip|i41_snap_quit.h64s|0|A@60-64,A@250-254,A@450-454,A@650-654|800|
+i41_snap_stick|Pokemon Snap (U).zip|i41_snap_us.h64s|0|Z@230-850,A@280-284,A@340-344,A@400-404,A@460-464,A@520-524,A@580-584,A@640-644,A@700-704,A@760-764,A@820-824,X=-70@900-980|980|

@@ -3823,7 +3823,7 @@ static void xenos_triangle(void *user, const H64RenderVertex *a, const H64Render
     int sprite = x->sys->options.gfxSoftSprites && !skip_zimage(x) &&
                  st->colorFmt == FB_RGBA5551 && st->colorWidth && st->colorWidth <= 64;
     if (skip_zimage(x) && !sprite) return;
-    if ((x->sys->options.gfxSoft8bit && st->colorFmt == FB_I8) || sprite)
+    if ((x->sys->options.gfxSoft8bit && st->colorFmt == FB_I8) || sprite || h64_rdp_small_image(x->sys, x->st, 0x08))
     {
         // Profile gfxSoft8bit: an HLE triangle into an 8-bit colour image goes
         // to the software RDP like the rectangles and fills (xenos_rdp), so the
@@ -4925,7 +4925,7 @@ static void xenos_rdp(void *user, const u64 *words, u32 count)
             x->staleCount = 0;
         }
         if (slot >= 0 && x->fb[slot].gpuDirty && op != 0x30 && x->fbLoad.valid && x->fbLoad.slot == slot && !no_copy_back(x) &&
-            x->loadLog.size() < 64)
+            x->loadLog.size() < 64 && !(x->sys->options.gfxSoftSmall && n <= 16))   // Snap's 8x8 pixels: only their lines
         {
             log_load(x, w, op, slot);
             stale_mark(x, lo, n, 1);
@@ -4959,6 +4959,23 @@ static void xenos_rdp(void *user, const u64 *words, u32 count)
     int smallFill = x->sys->options.gfxSoft8bit && op == 0x36 && (x->st->rasterFlags & RS_FILL) &&
                     x->st->colorFmt == FB_RGBA5551 && x->st->colorWidth && x->st->colorWidth <= 64;
     int draws = op == 0x24 || op == 0x25 || op == 0x36 || (op >= 0x08 && op <= 0x0F);
+    if (draws && h64_rdp_small_image(x->sys, x->st, op))
+    {
+        // Profile gfxSoftSmall: small images the CPU reads (Pokemon Snap),
+        // drawn whole in RDRAM: the GPU never holds them.
+        u32 lo, hi;
+        if (x->staleCount && (op == 0x24 || op == 0x25)) resolve_loads(x);   // copy backs put off: texels needed now
+        h64_rdp_draw_small(x->sys, words, count, &lo, &hi);
+        if (x->deferNotify)
+        {
+            if (x->pendingHi <= x->pendingLo) { x->pendingLo = lo; x->pendingHi = hi; }
+            else { if (lo < x->pendingLo) x->pendingLo = lo; if (hi > x->pendingHi) x->pendingHi = hi; }
+        }
+        else
+            h64_jit_notify_write(x->sys, lo, hi - lo);
+        x->stats.tRdp += h64_prof_now(x->sys) - tStart;
+        return;
+    }
     if (x->sys->options.gfxScreenBlend && (op == 0x24 || op == 0x25))
     {
         if (skip_zimage(x))

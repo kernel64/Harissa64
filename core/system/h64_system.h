@@ -157,6 +157,10 @@ struct H64Options
                             // (G_BG_1CYC, G_BG_COPY) is also described whole to the renderer, which may draw it as one
                             // picture instead of its strips (StarCraft 64's menus: ~600 strips a frame, 30 VI/s)
     int gfxDepthClearAsColor;   // GPU renderer (game profile): a 0xFFFC fill of the EDRAM's depth image as a colour image clears the depth
+    int gfxSoftSmall;       // GPU renderer (game profile): everything drawn into 16-bit colour images at most 64 pixels
+                            // wide, or with a depth image of their own cleared as a colour image, is drawn by the
+                            // software RDP in RDRAM, depth test included; a task with such images ends once they are
+                            // drawn (Pokemon Snap reads them with the CPU)
     int gfxKeepEdramSlot;   // GPU renderer (game profile): an image the EDRAM target holds is selected again even if never resolved
     int gfxFrameReuse;      // GPU renderer (game profile): the game's frames of one size lie in the memory of its frames
                             // of another size and it keeps data there meanwhile (StarCraft 64: 640x480 menus, 320x240

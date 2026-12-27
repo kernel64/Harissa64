@@ -316,6 +316,7 @@ static const GameProfile s_profiles[] = {
     // LLE RSP. Star Soldier also keeps textures inside a wide image's guessed
     // extent: ~600 copy backs a frame in its stages (dark garbled floor,
     // 12-20 VI/s in Xenia); without them right and 60 VI/s.
+    { "NPF", "Pokemon Snap", 0 },   // gfxSoftSmall (s_extras)
     { "NPN", "Pokemon Puzzle League", H64_GP_S2DEX1 | H64_GP_OTHERMODE_INIT },
     { "NS6", "Star Soldier: Vanishing Earth", H64_GP_S2DEX1 | H64_GP_OTHERMODE_INIT | H64_GP_COPY_BACK_SAME_WIDTH },
     { "NGC", "GT 64: Championship Edition", H64_GP_S2DEX1 | H64_GP_OTHERMODE_INIT },
@@ -340,7 +341,8 @@ enum { H64_GX_SOFT_TINY = 1,    // options.gfxSoftTiny
        H64_GX_FRAME_REUSE = 32768,           // options.gfxFrameReuse
        H64_GX_WS_HUD_CENTRE = 65536,         // options.gfxWsHudCentre
        H64_GX_WS_AUTO = 131072,              // options.gfxWsAuto
-       H64_GX_KEEP_EDRAM_SLOT = 262144 };    // options.gfxKeepEdramSlot
+       H64_GX_KEEP_EDRAM_SLOT = 262144,      // options.gfxKeepEdramSlot
+       H64_GX_SOFT_SMALL = 524288 };         // options.gfxSoftSmall
 struct GameExtra { const char *code; u32 extra; };
 static const GameExtra s_extras[] = {
     // Each character's shaded palette is drawn into a 16x1 image, then loaded
@@ -462,6 +464,16 @@ static const GameExtra s_extras[] = {
     { "NSQ", H64_GX_COPY_BACK_SAME_SIZE | H64_GX_BG_WHOLE | H64_GX_FRAME_REUSE },
     // Pokemon Stadium 2: the player's battle picture (see its profile).
     { "NP3", H64_GX_KEEP_EDRAM_SLOT },
+    // Reads small images with the CPU, pixel by pixel. On the rails, the 8x8
+    // pixels at the cursor are copied from the frame into small images before
+    // and after each Pokemon is drawn, to find the one aimed at: never found
+    // with the images on the GPU only, so the Beach tutorial never gave the
+    // control stick back. After a course, each photo
+    // is drawn into 64x48 images, its depth compared with the scenery's (the
+    // score), then the picture shown is drawn off screen (320 wide, its own
+    // depth image) and copied by the CPU: black. GitHub
+    // issue #41.
+    { "NPF", H64_GX_SOFT_SMALL },
 };
 
 static void apply_idle_yield(H64System *sys);
@@ -504,6 +516,7 @@ void h64_apply_game_profile(H64System *sys)
     sys->options.gfxCopyBackSameSize = (extra & H64_GX_COPY_BACK_SAME_SIZE) != 0;
     sys->options.gfxBgWhole = (extra & H64_GX_BG_WHOLE) != 0;
     sys->options.gfxFrameReuse = (extra & H64_GX_FRAME_REUSE) != 0;
+    sys->options.gfxSoftSmall = (extra & H64_GX_SOFT_SMALL) != 0;
     sys->options.gfxKeepEdramSlot = (extra & H64_GX_KEEP_EDRAM_SLOT) != 0;
     sys->options.gfxWsHudCentre = (extra & H64_GX_WS_HUD_CENTRE) != 0;
     sys->options.gfxWsAuto = (extra & H64_GX_WS_AUTO) != 0;

@@ -108,6 +108,7 @@ struct H64RdpState
     u32 colorAddr, colorWidth;
     int colorFmt;                // FB_*
     u32 depthAddr;
+    u32 softDepth;               // profile gfxSoftSmall: the last depth image cleared as a colour image (0: none)
 
     u16 noise;                   // current noise sample
     u32 primitives;              // statistics
@@ -158,6 +159,14 @@ H64RdpState *h64_rdp_state(H64System *sys);
 // returns 0 (nothing done) for anything else. Writes st->drawRam (else
 // RDRAM) and st->drawRam2.
 int h64_rdp_fill8_fast(H64System *sys, const u64 *words, u32 count);
+// Profile gfxSoftSmall: 1 when the drawing command `op` goes to an off-screen
+// image the CPU reads: a 16-bit colour image at most 64 pixels wide, or one
+// whose depth image was cleared as a colour image (softDepth; that clear
+// included). A GPU renderer hands it over with h64_rdp_draw_small: drawn into
+// RDRAM with the depth test, and into the deferred job's snapshot; [*lo, *hi)
+// is the colour memory it may have written.
+int h64_rdp_small_image(const H64System *sys, H64RdpState *st, u32 op);
+void h64_rdp_draw_small(H64System *sys, const u64 *words, u32 count, u32 *lo, u32 *hi);
 s32 h64_rdp_sample_copy(H64RdpState *st, const H64RdpTile *tile, s32 s, s32 t, int sOffset, int tlut, int fbSize);
 void h64_rdp_texture_convert(const H64RdpTexel *in, const s32 *factors, H64RdpTexel *out);
 // A 16-bit YUV texel as the texture filter reads it (u - 128, v - 128, y, y),

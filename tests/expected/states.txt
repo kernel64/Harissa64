@@ -28,6 +28,8 @@ i33_ge_s2|render=3504C253 cpu=286546E6 ram=F8EBCF08
 i34_bk_water|render=6E37FF77 cpu=332D7421 ram=7FC3CE94
 i34_sc_movie|render=C06FEA62 cpu=9D7560A2 ram=2355D727
 i38_bk_under|render=E7A13FF7 cpu=4F8FFAA6 ram=0ADDE4DE
+i41_snap_photo|render=A3671E3A cpu=3790AE44 ram=D75DEFE1
+i41_snap_ride|render=1F1F42E4 cpu=F5458A2D ram=4572437C
 iss64_user1|render=C226BF7D cpu=54B15631 ram=8D800591
 iss64_user2|render=C95F8658 cpu=DE13674D ram=A40EA07A
 ki_user1|render=3198726F cpu=7EEF85A3 ram=34BD60A9

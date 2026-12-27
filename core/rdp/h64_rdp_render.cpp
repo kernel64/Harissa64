@@ -1548,3 +1548,34 @@ void h64_rdp_free(H64System *sys)
     sys->rdpState = 0;
     sys->rdramHidden = 0;
 }
+
+int h64_rdp_small_image(const H64System *sys, H64RdpState *st, u32 op)
+{
+    u32 color = st->colorAddr & 0xFFFFFF, depth = st->depthAddr & 0xFFFFFF;
+    if (!sys->options.gfxSoftSmall || st->colorFmt != FB_RGBA5551 || !st->colorWidth) return 0;
+    if (op == 0x36 && (st->rasterFlags & RS_FILL))
+    {
+        // The frame clears its depth image with SETZIMG on it; the photos'
+        // is cleared (the farthest depth) before it is selected as one.
+        if (color == depth) { if (st->softDepth == color) st->softDepth = 0; }
+        else if (st->fillColor == 0xFFFCFFFCu) { st->softDepth = color; return 1; }
+    }
+    return st->colorWidth <= 64 || (st->softDepth && st->softDepth == depth);
+}
+
+void h64_rdp_draw_small(H64System *sys, const u64 *words, u32 count, u32 *lo, u32 *hi)
+{
+    H64RdpState *st = h64_rdp_state(sys);
+    // RDRAM first: the depth may come from an earlier task, which this job's
+    // snapshot (only the texels its loads read) does not hold.
+    st->softDraw = 1;
+    st->drawRam = NULL;
+    st->drawRam2 = (u8 *)st->loadRam;
+    h64_rdp_command(sys, words, count);
+    st->softDraw = 0;
+    st->drawRam2 = NULL;
+    *lo = st->colorAddr & 0xFFFFFF;
+    *hi = *lo + st->colorWidth * 2 * ((st->scissorYhi >> 2) + 1);
+    if (*hi > H64_RDRAM_SIZE) *hi = H64_RDRAM_SIZE;
+    if (*lo > *hi) *lo = *hi;
+}

@@ -234,6 +234,8 @@ struct H64Gfx
     std::vector<u64> rangeSort;    // the same as start << 32 | end, sorted (h64_gfx_parse_task)
     u32 cimg[8][2];                // recent colour images: start, end
     u32 cimgNext;
+    u32 cimgAddr, zimgAddr, fillColor;   // profile gfxSoftSmall: as set by the task's commands
+    int smallCimg;      // profile gfxSoftSmall: the task draws into a small image the CPU reads after it
     int texFromCimg;
     CimgSig cimgSig[8];            // small colour images drawn, with their lines' signatures
     u32 cimgUse;
@@ -513,7 +515,16 @@ static void note_rdp(H64Gfx *g, u32 w0, u32 w1)
         g->cimg[g->cimgNext & 7][1] = start + bytes;
         g->cimgNext++;
         cimg_track(g, start, width << (size ? size - 1 : 0), width <= 320 ? 240 : width * 3 / 4);
+        g->cimgAddr = start;
+        if (g->sys->options.gfxSoftSmall && size == 2 && width <= 64) g->smallCimg = 1;
         if (g->sys->options.gfxCimgFromRdram) cimg_fresh(g, start, width, size);
+    }
+    else if (op == 0x3E) g->zimgAddr = w1 & 0xFFFFFF;
+    else if (op == 0x37) g->fillColor = w1;
+    else if (op == 0x36)
+    {
+        // A depth image cleared as a colour image (h64_rdp_small_image).
+        if (g->sys->options.gfxSoftSmall && g->fillColor == 0xFFFCFFFCu && g->cimgAddr != g->zimgAddr) g->smallCimg = 1;
     }
     else if (op == 0x30 || op == 0x33 || op == 0x34)   // LOAD_TLUT, LOAD_BLOCK, LOAD_TILE
     {
@@ -4452,6 +4463,8 @@ H64Gfx *h64_gfx_create(H64System *sys)
     g->timgAddr = g->timgWidth = g->timgSize = 0;
     memset(g->cimg, 0, sizeof(g->cimg));
     g->cimgNext = 0;
+    g->smallCimg = 0;
+    g->cimgAddr = g->zimgAddr = g->fillColor = 0;
     g->texFromCimg = 0;
     for (i = 0; i < 8; i++) g->cimgSig[i].rows = g->cimgSig[i].use = 0;
     g->cimgUse = 0;
@@ -4644,7 +4657,9 @@ int h64_gfx_package(H64System *sys, H64Gfx *g, H64GfxOut *out)
     // too: the renderer copies the image back into both (h64_gfx_render).
     // Profile gfxFrameToRdram: the renderer writes the frame into RDRAM at the
     // full sync; the task ends only once that is done.
-    mustSync = sys->options.gfxFrameToRdram != 0;
+    // Profile gfxSoftSmall: the same for a task with small images.
+    mustSync = sys->options.gfxFrameToRdram != 0 || g->smallCimg;
+    g->smallCimg = 0;
     out->cpuRanges.clear();
     cimg_close(g);
     out->cimgFresh.swap(g->cimgFresh);
