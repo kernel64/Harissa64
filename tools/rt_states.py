@@ -23,7 +23,8 @@ import sys
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 H64TEST = os.path.join(ROOT, 'build-msvc', 'h64test.exe')
-ROMS = os.path.join(ROOT, 'xbox64', 'Release', 'roms')
+sys.path.insert(0, os.path.join(ROOT, 'tests', 'scripts'))
+import h64roms
 STATES = os.path.join(ROOT, 'tests', 'console', 'data')
 ORACLE = r'E:\IA-labs\Xenon64\build-oracle\rdp-oracle.exe'
 
@@ -72,7 +73,7 @@ def one(c, a):
         d = os.path.join(a.out, c['name'])
         os.makedirs(d, exist_ok=True)
         scene = os.path.join(d, 'scene.rdp')
-        cmd = [H64TEST, '--rom', os.path.join(ROMS, c['rom']), '--hle', '--load-state', os.path.join(STATES, c['state']),
+        cmd = [H64TEST, '--rom', h64roms.find(c['rom']), '--hle', '--load-state', os.path.join(STATES, c['state']),
                '--more-frames', str(a.frames + 2), '--rdp-dump', '0:%d:%s' % (a.frames, scene)]
         if c['input']:
             cmd += ['--input', c['input'], '--input-after-load']

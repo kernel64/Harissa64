@@ -1,6 +1,6 @@
 """Which games a change affects through their per-game settings.
 
-For every ROM in xbox64/Release/roms (and tests/roms/commercial), h64test
+For every ROM h64roms.py knows, h64test
 --profile-info prints the emulator options the per-game profile leaves
 (core/system/h64_profile.cpp). They are compared with tests/expected/profiles.txt
 (game codes and option values only, no ROM data): a game whose options changed
@@ -14,12 +14,11 @@ Exit code 1 when a game changed (or appeared, or disappeared).
 """
 import argparse, os, re, subprocess, sys
 from concurrent.futures import ThreadPoolExecutor
+import h64roms
 
 ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 H64TEST = os.path.join(ROOT, 'build-msvc', 'h64test.exe')
-ROMDIRS = [os.path.join(ROOT, 'xbox64', 'Release', 'roms'), os.path.join(ROOT, 'tests', 'roms', 'commercial')]
 EXPECTED = os.path.join(ROOT, 'tests', 'expected', 'profiles.txt')
-ROM_EXT = ('.z64', '.n64', '.v64', '.zip')
 
 
 def option_names():
@@ -33,14 +32,6 @@ def option_names():
         if m:
             names += [n.strip() for n in m.group(1).split(',')]
     return names
-
-
-def roms():
-    out = []
-    for d in ROMDIRS:
-        if os.path.isdir(d):
-            out += [os.path.join(d, f) for f in sorted(os.listdir(d)) if f.lower().endswith(ROM_EXT)]
-    return out
 
 
 def profile(path):
@@ -59,13 +50,13 @@ def main():
     if not os.path.isfile(H64TEST):
         sys.exit('build build-msvc/h64test.exe first')
     names = option_names()
-    files = roms()
+    files = h64roms.all_roms()
     with ThreadPoolExecutor(max_workers=os.cpu_count() or 8) as ex:
-        results = list(ex.map(profile, files))
+        results = list(ex.map(profile, [p for _, p in files]))
     now = {}
-    for path, (code, words) in zip(files, results):
+    for (name, _), (code, words) in zip(files, results):
         if code and code not in now:   # the profile depends on the game code only
-            now[code] = (words, os.path.basename(path))
+            now[code] = (words, name)
     if a.update:
         with open(EXPECTED, 'w', encoding='utf-8', newline='\n') as f:
             f.write('# Options left by the per-game profile, per game code (tests/scripts/check_profiles.py)\n')

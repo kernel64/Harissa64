@@ -45,12 +45,13 @@ def game_code(name):
     """The 4-letter game code of a scene from tests/states.txt (its ROM's header), or None
     (synthetic cases)."""
     import zipfile
-    roms = os.path.join(ROOT, 'xbox64', 'Release', 'roms')
+    sys.path.insert(0, os.path.join(ROOT, 'tests', 'scripts'))
+    import h64roms
     for line in open(os.path.join(ROOT, 'tests', 'states.txt'), encoding='utf-8'):
         p = line.strip().split('|')
         if line.startswith('#') or len(p) < 2 or p[0] != name:
             continue
-        path = os.path.join(roms, p[1])
+        path = h64roms.find(p[1])
         if not os.path.isfile(path):
             return None
         if path.lower().endswith('.zip'):

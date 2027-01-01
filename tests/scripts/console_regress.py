@@ -23,6 +23,7 @@ The console's saves folder is backed up first and put back afterwards; nothing
 runs if the backup is incomplete. The user's harissa64v2.ini is put back too.
 """
 import argparse, ftplib, io, os, shutil, subprocess, sys, time
+import h64roms
 
 ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 CDIR = os.path.join(ROOT, 'tests', 'console')
@@ -31,7 +32,6 @@ OUT = os.path.join(DATA, 'out')
 XDK = os.environ.get('XEDK', r'D:\App\Microsoft Xbox 360 SDK')
 XBIN = os.path.join(XDK, 'bin', 'win32')
 H64TEST = os.path.join(ROOT, 'build-msvc', 'h64test.exe')
-ROMDIR = os.path.join(ROOT, 'xbox64', 'Release', 'roms')
 SLOT = 9                 # the state slot the checks use (the user's states stay)
 THRESHOLD = 8.0          # mean absolute difference (0..255) on 320x180 pictures
 
@@ -214,7 +214,7 @@ def diff(a, b):
 
 
 def save_folder(rom):
-    r = subprocess.run([H64TEST, '--rom', os.path.join(ROMDIR, rom), '--info'], capture_output=True, text=True, errors='replace')
+    r = subprocess.run([H64TEST, '--rom', h64roms.find(rom), '--info'], capture_output=True, text=True, errors='replace')
     for l in r.stdout.splitlines():
         if 'save folder name:' in l:
             return l.split('save folder name:', 1)[1].strip()

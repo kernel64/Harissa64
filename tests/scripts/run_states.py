@@ -11,15 +11,15 @@ The states run in parallel (one h64test per core): about a minute for 30 states.
     python tests/scripts/run_states.py --only NAME     one case (repeatable)
     python tests/scripts/run_states.py --update        accept the current hashes
 
-States and ROMs are local (tests/console/data, xbox64/Release/roms: never
+States and ROMs are local (tests/console/data, h64roms.py: never
 committed); a case whose files are missing is skipped. Exit code 1 on a change.
 """
 import argparse, os, re, subprocess, sys, time
 from concurrent.futures import ThreadPoolExecutor
+import h64roms
 
 ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 H64TEST = os.path.join(ROOT, 'build-msvc', 'h64test.exe')
-ROMDIR = os.path.join(ROOT, 'xbox64', 'Release', 'roms')
 DATA = os.path.join(ROOT, 'tests', 'console', 'data')
 CASES = os.path.join(ROOT, 'tests', 'states.txt')
 EXPECTED = os.path.join(ROOT, 'tests', 'expected', 'states.txt')
@@ -39,7 +39,7 @@ def load_cases():
 
 
 def run(c):
-    rom = os.path.join(ROMDIR, c['rom'])
+    rom = h64roms.find(c['rom'])
     st = os.path.join(DATA, c['state'])
     if not os.path.isfile(rom) or not os.path.isfile(st):
         return c['name'], None, 'missing ' + ('ROM' if not os.path.isfile(rom) else 'state')

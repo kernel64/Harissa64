@@ -5,20 +5,20 @@ tests/expected/games.txt (hashes of the VI image and of the audio).
 Usage:
   python tests/scripts/run_games.py [--runner "CMD"] [--update] [--only NAME ...]
 
-The ROMs are local copies in tests/roms/commercial/ (never committed). The
+The ROMs are opened where h64roms.py finds them (never copied or committed). The
 screenshots and WAV files go to build-suites/games/ (ignored); only their
 SHA-1 hashes are committed, because game images and sound are copyrighted.
 A scenario is deterministic: same ROM, same input script, same result on
 every host (MSVC, gcc, ppc64 big-endian).
 """
 import hashlib
+import h64roms
 import os
 import shlex
 import subprocess
 import sys
 
 ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", ".."))
-ROMS = os.path.join(ROOT, "tests", "roms", "commercial")
 OUT = os.path.join(ROOT, "build-suites", "games")
 EXPECTED = os.path.join(ROOT, "tests", "expected", "games.txt")
 
@@ -30,20 +30,20 @@ MK64_RACE = "START@600-605," + ",".join("A@%d-%d" % (f, f + 5) for f in
 OOT_FILE = ("START@1250-1255,START@1700-1705,A@2000-2005,A@2500-2504,START@2600-2604,A@2700-2704,"
             "A@2850-2854,A@2950-2954,A@3050-3054")
 SCENARIOS = [
-    ("sm64-title", "sm64.z64", 8, ""),           # Mario's head and the title music
-    ("sm64-game", "sm64.z64", 68, SM64_GAME),    # file A, Peach's letter, Lakitu, Mario out of the pipe
-    ("mk64-title", "mk64.z64", 11, ""),          # title screen after the Nintendo logo
-    ("mk64-race", "mk64.z64", 43, MK64_RACE),    # 1P Mario GP 50cc, Mario, Luigi Raceway, racing
-    ("oot-title", "oot.z64", 26, ""),            # title over Hyrule field ("PRESS START")
+    ("sm64-title", "Super Mario 64 (U).zip", 8, ""),           # Mario's head and the title music
+    ("sm64-game", "Super Mario 64 (U).zip", 68, SM64_GAME),    # file A, Peach's letter, Lakitu, Mario out of the pipe
+    ("mk64-title", "Mario Kart 64 (U).zip", 11, ""),          # title screen after the Nintendo logo
+    ("mk64-race", "Mario Kart 64 (U).zip", 43, MK64_RACE),    # 1P Mario GP 50cc, Mario, Luigi Raceway, racing
+    ("oot-title", "Legend of Zelda The - Ocarina of Time.zip", 26, ""),            # title over Hyrule field ("PRESS START")
     # File "A" created on the name screen, opened, intro cutscene (the Deku Tree speaks). Further on, the
     # cutscene stops on "It seems the time has come for the boy without a fairy..." (open issue, PROGRESS.md).
-    ("oot-cutscene", "oot.z64", 76, OOT_FILE),
+    ("oot-cutscene", "Legend of Zelda The - Ocarina of Time.zip", 76, OOT_FILE),
     # Boots that broke once. Lylat Wars (E) = the user's 51229.zip, CIC 7102: the HLE boot must load it to
     # 0x80000480 (it stayed black). Spider-Man (U): copies its boot code from the ROM with a PI_STATUS
     # wait per word (the recompiler's wait-loop linking stopped it; this host run checks the boot only,
     # the console case spiderman_boot goes through the recompiler).
-    ("lylat-intro", "lylat.zip", 20, ""),         # N64 logo intro
-    ("spiderman-intro", "spiderman.zip", 20, ""), # company logos screen
+    ("lylat-intro", "Lylat Wars (E).zip", 20, ""),         # N64 logo intro
+    ("spiderman-intro", "Spider-Man (U).zip", 20, ""), # company logos screen
 ]
 
 
@@ -80,7 +80,7 @@ def main():
     for name, rom, seconds, script in SCENARIOS:
         if only and name not in only:
             continue
-        rom_path = os.path.join(ROMS, rom)
+        rom_path = h64roms.find(rom)
         if not os.path.exists(rom_path):
             print("%-16s SKIP (no %s)" % (name, rom))
             continue

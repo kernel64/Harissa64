@@ -29,7 +29,8 @@ import sys
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 H64TEST = os.path.join(ROOT, 'build-msvc', 'h64test.exe')
-ROMS = os.path.join(ROOT, 'xbox64', 'Release', 'roms')
+sys.path.insert(0, os.path.join(ROOT, 'tests', 'scripts'))
+import h64roms
 STATES = os.path.join(ROOT, 'tests', 'console', 'data')
 
 # The 16:9 corpus: HUDs, split screens, prerendered backdrops, frames used as
@@ -61,12 +62,12 @@ def record_one(c, a):
     first, skip = 0, 0
     if a.ws_patch or a.ws_auto:
         # The patch writes its codes at the first VI: record from a few frames on.
-        r = subprocess.run([H64TEST, '--rom', os.path.join(ROMS, c['rom']), '--load-state', os.path.join(STATES, c['state']),
+        r = subprocess.run([H64TEST, '--rom', h64roms.find(c['rom']), '--load-state', os.path.join(STATES, c['state']),
                             '--more-frames', '1'], capture_output=True, text=True, errors='replace')
         m = re.search(r'\[state\] loaded: frame (\d+)', r.stdout)
         skip = 4
         first = int(m.group(1)) + skip if m else 0
-    cmd = [H64TEST, '--rom', os.path.join(ROMS, c['rom']), '--hle', '--ws-patch' if a.ws_patch else '--ws-auto' if a.ws_auto else '--keep-offscreen', '--load-state',
+    cmd = [H64TEST, '--rom', h64roms.find(c['rom']), '--hle', '--ws-patch' if a.ws_patch else '--ws-auto' if a.ws_auto else '--keep-offscreen', '--load-state',
            os.path.join(STATES, c['state']), '--more-frames', str(a.frames + 2 + skip), '--rdp-dump', '%d:%d:%s' % (first, a.frames, scene)]
     if c['input']:
         cmd += ['--input', c['input'], '--input-after-load']

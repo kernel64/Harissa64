@@ -5,13 +5,14 @@ Usage:
   python tests/scripts/xenia_run.py NAME ROM [--input SCRIPT] [--shots 100,200] [--exit N] [--ini key=value ...]
                                        [--xenia PATH] [--dir E:\\h64v2_xenia\\dynarec]
 
-The xex comes from platform/xbox360/Release; the ROM from the ROM folder
-(xbox64/Release/roms). Screenshots (BMP of the N64 frame, shots=) and the log
+The xex comes from platform/xbox360/Release; the ROM is opened where
+h64roms.py finds it, through a junction (never copied). Screenshots (BMP of the N64 frame, shots=) and the log
 land in DIR/work/cache; they are copied to tests/console/data/xenia/NAME_*.png.
 Xenia does not emulate the Xbox 360 GPU exactly: final checks of the picture
 stay on the console (console_regress.py).
 """
 import argparse, glob, os, shutil, subprocess, sys, time
+import h64roms
 
 ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 OUT = os.path.join(ROOT, 'tests', 'console', 'data', 'xenia')
@@ -36,14 +37,20 @@ def main():
     ap.add_argument('--xenia', default=r'E:\vs-projects\xenia\build\bin\Windows\Release\xenia.exe')
     ap.add_argument('--dir', default=r'E:\h64v2_xenia\dynarec')
     a = ap.parse_args()
+    a.dir = os.path.abspath(a.dir)   # mklink refuses forward slashes
     game, work = os.path.join(a.dir, 'game'), os.path.join(a.dir, 'work')
     cache = os.path.join(work, 'cache')
-    os.makedirs(OUT, exist_ok=True)
+    for d in (OUT, game, cache):
+        os.makedirs(d, exist_ok=True)
     shutil.copyfile(os.environ.get('H64_XEX') or os.path.join(ROOT, 'platform', 'xbox360', 'Release', 'harissa64v2.xex'), os.path.join(game, 'harissa64v2.xex'))
-    ext = os.path.splitext(a.rom)[1].lower()
-    romname = 'rom' + ext
-    shutil.copyfile(os.path.join(ROOT, 'xbox64', 'Release', 'roms', a.rom), os.path.join(game, romname))
-    ini = ['xenia=1', 'mode=play', 'cpu=dynarec', 'hle=1', 'rom=game:\\' + romname]
+    rom = h64roms.find(a.rom)
+    if not os.path.isfile(rom):
+        sys.exit('no such ROM: ' + rom)
+    link = os.path.join(game, 'roms')   # junction to the ROM's folder: os.rmdir removes the link only
+    if os.path.lexists(link):
+        os.rmdir(link)
+    subprocess.run(['cmd', '/c', 'mklink', '/J', link, os.path.dirname(rom)], check=True, stdout=subprocess.DEVNULL)
+    ini = ['xenia=1', 'mode=play', 'cpu=dynarec', 'hle=1', 'rom=game:\\roms\\' + os.path.basename(rom)]
     if a.input:
         ini.append('input=' + a.input)
     if a.shots:
@@ -74,6 +81,8 @@ def main():
     finally:
         if p.poll() is None:
             p.kill()
+        p.wait()
+        os.rmdir(link)
     log = os.path.join(cache, 'harissa64v2.log')
     if os.path.exists(log):
         shutil.copyfile(log, os.path.join(OUT, a.name + '.log'))

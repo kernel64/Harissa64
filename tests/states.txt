@@ -1,7 +1,7 @@
 # Save-state cases for tests/scripts/run_states.py: each state replays for a
 # few seconds on the PC and the hashes of what reaches the renderer and of
 # the machine are compared with tests/expected/states.txt.
-# name|ROM (in xbox64/Release/roms)|state (in tests/console/data)|frames|input (optional, VI numbers after the load)
+# name|ROM (found by tests/scripts/h64roms.py)|state (in tests/console/data)|frames|input (optional, VI numbers after the load)
 # The states come from the console checks and from players' bug reports:
 # every new report with a save state can be added here.
 amped_race|Mario Kart 64 (Amped Up v3.21).z64|amped_race.h64s|120|

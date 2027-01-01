@@ -18,7 +18,8 @@ import subprocess
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 H64TEST = os.path.join(ROOT, 'build-msvc', 'h64test.exe')
-ROMS = os.path.join(ROOT, 'xbox64', 'Release', 'roms')
+sys.path.insert(0, os.path.join(ROOT, 'tests', 'scripts'))
+import h64roms
 STATES = os.path.join(ROOT, 'tests', 'console', 'data')
 
 
@@ -36,7 +37,7 @@ def cases():
 def run(c, out, frames):
     d = os.path.join(out, c['name'])
     os.makedirs(d, exist_ok=True)
-    cmd = [H64TEST, '--rom', os.path.join(ROMS, c['rom']), '--hle-audio', '--load-state', os.path.join(STATES, c['state']),
+    cmd = [H64TEST, '--rom', h64roms.find(c['rom']), '--hle-audio', '--load-state', os.path.join(STATES, c['state']),
            '--more-frames', str(frames), '--hle-gfx-check', d]
     if c['input']:
         cmd += ['--input', c['input'], '--input-after-load']
